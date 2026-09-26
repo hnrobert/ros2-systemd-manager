@@ -17,6 +17,8 @@
 # 8) services can set explicit_stop: true to GUARD a long-running service. It is excluded from
 #    default stop/disable/uninstall (and update's stop-previous), and during apply/update it is left
 #    running unless its config changed — then you're prompted to reinstall/restart it (-f skips).
+#    An unchanged guarded service with enable: true (default) is still enabled for boot
+#    (symlink-only; the running process is never touched).
 # 9) workspaces can set ros_domain_id to isolate DDS traffic per workspace
 # 10) workspaces can use setup_scripts (list) instead of setup_script for multi-source
 # 11) use 'sudo ros2-systemd-manager set [-d [N]] [-r [cyclonedds|fastrtps]] [-l [0|1]]' to write the
@@ -26,6 +28,11 @@
 #    domain=0, rmw=cyclonedds, localhost-only=1.
 #    Typical use: fix a DDS mismatch where Foxglove shows topics but `ros2 topic list` does not —
 #    set your shell's DDS env to match your services (e.g. `set -d 42`), then open a new terminal.
+# 12) a service whose setup script(s) are missing is SKIPPED with a warning instead of aborting
+#    the whole run — other services still install. For a GLOBALLY installed package (e.g. an
+#    apt-installed foxglove_bridge under /opt/ros/<distro>), give the service its own
+#    `setup_script: /opt/ros/<distro>/setup.bash` (or none) so it doesn't depend on the
+#    workspace being built; for a workspace package, run `colcon build` and re-run.
 #
 # Supported actions (each scoped to THIS directory's config by default):
 #   -g/--global   operate across every tracked config (every directory you have ever applied)
@@ -73,12 +80,19 @@ workspaces:
     services:
       # Example of a service that:
       #  - is guarded by explicit_stop: not auto-stopped/removed, and only reinstalled/restarted on config change
+      #  - runs a globally installed package (foxglove_bridge from /opt/ros/<distro>), so it carries its own
+      #    setup_script override and does not depend on this workspace being built
       - unit_name: ros2-foxglove-bridge.service
         description: ROS2 Foxglove Bridge
+        # setup_script: /opt/ros/jazzy/setup.bash # Optional service-level override of the workspace's
+        #                                          # setup script. Absolute or workspace-relative; use for
+        #                                          # globally installed packages. Use `setup_scripts: []`
+        #                                          # instead to source nothing at all.
         explicit_stop: true # Optional: default false. Guards a long-running service. It is excluded from default
                             # `make stop`/`disable`, `uninstall`, and `update`'s stop-previous. During `apply`/`update`
                             # it is LEFT RUNNING unless its config changed — then you're asked to reinstall/restart it
-                            # (default yes; `-f` skips the prompt; `-a/--all` forces inclusion).
+                            # (default yes; `-f` skips the prompt; `-a/--all` forces inclusion). With enable: true it
+                            # is still enabled for boot (symlink-only, never started/stopped here).
                             # Stop/restart it on demand via `make stop-ros2-foxglove-bridge` / `make restart-...`.
         launch_command: ros2 launch foxglove_bridge foxglove_bridge_launch.xml
 
@@ -103,8 +117,9 @@ workspaces:
           - ros2-soem-bringup.service
         explicit_start: true # Optional: default false. When true, this service is NOT auto-started by
                              # apply / make start / make enable / make restart — start it on demand via
-                             # `make start-ros2-infantry-chassis`, or include the generally commands with `-a/--all`.
-                             # Note: explicit_start does NOT prevent auto-start on boot if enable: true.
+                             # `make start-ros2-infantry-chassis`, or include it in group commands with -a/--all.
+                             # Note: explicit_start also skips enable (no auto-start on boot); enable it on
+                             # demand via `make enable-ros2-infantry-chassis`, or with -a/--all.
         enable: false # Optional: default true. Start on demand, do not auto-start on boot
         launch_command: ros2 launch infantry_controller infantry_chassis.launch.py
 

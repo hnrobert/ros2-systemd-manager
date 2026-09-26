@@ -14,6 +14,11 @@ def err(message: str) -> None:
     print(f"[ERROR] {message}", file=sys.stderr)
 
 
+def warn(message: str) -> None:
+    """Unified warning output (non-fatal, but the user should act)."""
+    print(f"[WARN] {message}", file=sys.stderr)
+
+
 def run_cmd(cmd: List[str]) -> None:
     """Run a system command and raise on failure."""
     subprocess.run(cmd, check=True)

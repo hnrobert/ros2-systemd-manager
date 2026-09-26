@@ -120,8 +120,8 @@ These three flags are **orthogonal and compose freely**, e.g. `apply -g -a -f` =
 ### Action reference
 
 - **`init`** — Scaffold a default `ros2_services.yaml` and Makefile in the current directory. Auto-fills `user`/`group`/`home`, sets the workspace key/path to the current directory, and even auto-detects an existing `ROS_DOMAIN_ID` from your shell profiles. Use `--force` to overwrite, or `--config PATH` to write elsewhere.
-- **`install`** — Write unit files + `daemon-reload`, **without** starting or enabling. **Requires root.** Current config only (`-g` = every tracked config).
-- **`apply`** — Install, then start and enable on boot (`enable: false` services start but won't auto-start; `explicit_start` services aren't started unless `-a`). **Requires root.** Current config only (`-g` = every tracked config).
+- **`install`** — Write unit files + `daemon-reload`, **without** starting or enabling (deliberate: stage the files, inspect with `systemctl cat`, then bring them up with `apply`/`update`). A service whose effective setup scripts are missing is **skipped with a warning**, not an error — other services still install. Typical fixes: the service runs a globally installed package → give it its own `setup_script: /opt/ros/<distro>/setup.bash` (or `setup_scripts: []` to source nothing); the workspace just isn't built yet → `colcon build` and re-run. **Requires root.** Current config only (`-g` = every tracked config).
+- **`apply`** — Install, then start and enable on boot (`enable: false` services start but won't auto-start; `explicit_start` services aren't started unless `-a`; unchanged `explicit_stop` services are left as-is but still **enabled for boot** when `enable: true` — symlink only, the running process is never touched). **Requires root.** Current config only (`-g` = every tracked config).
 - **`update`** — Reconcile systemd with your YAML: stop this config's previously tracked units (skipping `explicit_stop` ones unless `-a`), remove stale ones (tracked for **this** config but no longer defined in it), then bring the current set online and refresh the Makefile. Stale cleanup is **scoped per directory** — updating one project never touches another's units. **Requires root.** `-g` updates every tracked config.
 - **`uninstall`** — Stop, disable, remove unit files, `daemon-reload`, `reset-failed`. `explicit_stop` services are left running unless `-a`. **Requires root.** Current config only; `-g` repeats across every tracked config.
 - **`makefile`** — Regenerate the Makefile helper only; no systemd changes.
@@ -281,7 +281,7 @@ Generates:
 | Key | Required | Description |
 | --- | --- | --- |
 | `path` | yes | Absolute path to the ROS 2 workspace (used as `WorkingDirectory`). |
-| `setup_script` | no | Relative/absolute script sourced before launch (e.g. `install/setup.bash`). |
+| `setup_script` | no | Relative/absolute script sourced before launch (e.g. `install/setup.bash`). Applies to every service in the workspace unless the service overrides it. |
 | `setup_scripts` | no | List of scripts sourced in order (alternative to `setup_script` for multi-source). |
 | `ros_domain_id` | no | Integer injected as `Environment=ROS_DOMAIN_ID=` for this workspace's services. |
 | `services` | no | List of service entries (see below). |
@@ -296,16 +296,18 @@ Generates:
 | `depends_on` | no | `[]` | Unit names; emits `Requires=` + `After=`. Must exist in the same workspace. |
 | `service_options` | no | `[]` | Raw `[Service]` lines (e.g. `CapabilityBoundingSet=`, `CPUAffinity=`). |
 | `use_root` | no | `false` | When `true`, force this service to run as `root` with `HOME=/root`. |
+| `setup_script` | no | workspace's | Service-level override of the workspace's setup script (relative to the workspace path, or absolute). Point it at `/opt/ros/<distro>/setup.bash` for a **globally installed package** (e.g. apt-installed `foxglove_bridge`) so the service doesn't depend on the workspace being built. |
+| `setup_scripts` | no | workspace's | List variant of `setup_script`, sourced in order. An explicit empty list (`setup_scripts: []`) sources nothing. |
 | `enable` | no | `true` | When `false`, the service starts but isn't enabled on boot. |
 | `explicit_start` | no | `false` | When `true`, the service is **installed** but **not** auto-started/enabled by `apply`, `make start`/`enable`/`restart`. Start it on demand (`make start-<svc>`) or include it with `-a`/`--all`. |
-| `explicit_stop` | no | `false` | Guards a long-running service: excluded from `make stop`/`disable`, `uninstall`, and `update`'s stop-previous, and during `apply`/`update` left running **unless its config changed** — then you're prompted to reinstall/restart it (default yes). `-f` skips the prompt; `-a` forces inclusion. |
+| `explicit_stop` | no | `false` | Guards a long-running service: excluded from `make stop`/`disable`, `uninstall`, and `update`'s stop-previous, and during `apply`/`update` left running **unless its config changed** — then you're prompted to reinstall/restart it (default yes). With `enable: true` it's still enabled for boot (symlink only; the process is never touched). `-f` skips the prompt; `-a` forces inclusion. |
 
 #### On-demand & keep-running services
 
 Two independent guards let a service opt out of the default group lifecycle:
 
 - **`explicit_start: true`** — "start this on demand." The unit is still installed (so `make start-<svc>` / `systemctl start` work), but `apply` and `make start`/`enable`/`restart` skip it. Bring it up with `make start-ros2-foxglove-bridge`, or include it via `-a`/`--all`.
-- **`explicit_stop: true`** — "keep this running." `make stop`/`disable`, `uninstall`, and `update`'s stop-previous skip it. During `apply`/`update`, it's left running **unless its config changed** — in which case you're asked to confirm the reinstall/restart (default yes; `-f` skips the prompt; `-a` forces it).
+- **`explicit_stop: true`** — "keep this running." `make stop`/`disable`, `uninstall`, and `update`'s stop-previous skip it. During `apply`/`update`, it's left running **unless its config changed** — in which case you're asked to confirm the reinstall/restart (default yes; `-f` skips the prompt; `-a` forces it). With `enable: true`, `apply`/`update` still **enable it for boot** (a symlink-only `systemctl enable` that can't disturb the running process — same set `make enable` already acts on); it just never gets started or restarted by the group commands.
 
 Both are overridden by `-a`/`--all`, and they compose with `enable` and `-g`/`--global` (e.g. `apply -g -a` starts on-demand services across every project).
 

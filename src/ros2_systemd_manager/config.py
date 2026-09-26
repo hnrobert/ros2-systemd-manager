@@ -143,6 +143,26 @@ def validate_config(config: Dict[str, Any]) -> None:
                     err(f"Service {unit_name} has invalid {flag}: expected true/false.")
                     sys.exit(1)
 
+            # Service-level setup script(s) override the workspace-level ones.
+            svc_setup_script = svc.get("setup_script")
+            if svc_setup_script is not None and (
+                not isinstance(svc_setup_script, str) or not svc_setup_script.strip()
+            ):
+                unit_name = svc.get("unit_name", "<unknown>")
+                err(f"Service {unit_name} has invalid setup_script: expected a non-empty string.")
+                sys.exit(1)
+
+            svc_setup_scripts = svc.get("setup_scripts")
+            if svc_setup_scripts is not None and (
+                not isinstance(svc_setup_scripts, list)
+                or not all(
+                    isinstance(s, str) and s.strip() for s in svc_setup_scripts
+                )
+            ):
+                unit_name = svc.get("unit_name", "<unknown>")
+                err(f"Service {unit_name} has invalid setup_scripts: expected a list of non-empty strings.")
+                sys.exit(1)
+
             service_options = svc.get("service_options")
             if service_options is not None:
                 unit_name = svc.get("unit_name", "<unknown>")
