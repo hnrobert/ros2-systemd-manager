@@ -1,10 +1,9 @@
 """Interactive terminal prompts for the ``add`` wizard.
 
 Thin wrappers around `questionary` (pnpm-style checkbox/select/text UI). The
-import of `questionary` is lazy so the rest of the package works without the
-``[add]`` extra installed; each helper falls back to plain ``input()`` when
-`questionary` is unavailable or stdin is not a TTY (keeps it usable in CI /
-piped contexts).
+import of `questionary` stays lazy; each helper falls back to plain
+``input()`` when `questionary` is unavailable or stdin is not a TTY (keeps it
+usable in CI / piped contexts).
 """
 import sys
 from typing import List, Optional

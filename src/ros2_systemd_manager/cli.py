@@ -66,7 +66,7 @@ def get_help_text() -> str:
         "  makefile            Regenerate the local Makefile helper only\n"
         "  list                Print this config's unit names (add --global for every tracked config)\n"
         "  add [target]        Interactively discover ROS 2 packages/launch/executables and add them\n"
-        "                      as services (needs the [add] extra). Optional target = path or package.\n"
+        "                      as services. Optional target = path or package.\n"
         "                      -a adds all packages; -u runs update afterwards to apply the config.\n"
         "  upgrade             Self-upgrade this CLI tool remotely via pip\n"
         "  set [options]       Write ROS DDS env into shell profile/rc files (only keys you pass):\n"

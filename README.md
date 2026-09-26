@@ -126,7 +126,7 @@ These three flags are **orthogonal and compose freely**, e.g. `apply -g -a -f` =
 - **`uninstall`** — Stop, disable, remove unit files, `daemon-reload`, `reset-failed`. `explicit_stop` services are left running unless `-a`. **Requires root.** Current config only; `-g` repeats across every tracked config.
 - **`makefile`** — Regenerate the Makefile helper only; no systemd changes.
 - **`list`** — Print this config's unit names (one per line). `list --global` prints every tracked unit across all configs. Handy on its own and used by the Makefile `-global` targets.
-- **`add`** — Interactively discover ROS 2 packages, launch files, executables, arguments, and config files, then write them as services (`ros2_services.yaml`). Optional `target` (path or package name); `-a` adds all packages; `-u` runs `update` afterwards. No root needed unless `-u`. See [Adding services interactively](#adding-services-interactively-add). Needs the `[add]` extra: `pip install 'ros2-systemd-manager[add]'`.
+- **`add`** — Interactively discover ROS 2 packages, launch files, executables, arguments, and config files, then write them as services (`ros2_services.yaml`). Optional `target` (path or package name); `-a` adds all packages; `-u` runs `update` afterwards. No root needed unless `-u`. See [Adding services interactively](#adding-services-interactively-add).
 - **`set`** — Write selected ROS DDS env vars into shell rc/profile files (only the keys you pass). See [ROS DDS Environment](#ros-dds-environment-set). **Requires root.**
 - **`upgrade`** — Self-upgrade via `pip install --upgrade` (adds `--user` automatically when not in a venv and not root).
 
@@ -148,10 +148,9 @@ ros2-systemd-manager list --global         # see everything the tool manages
 
 ## Adding services interactively (`add`)
 
-Instead of hand-writing service entries, run the wizard — it introspects your built ROS 2 workspace via `ros2` and writes the entries for you (comments preserved). Needs the `[add]` extra:
+Instead of hand-writing service entries, run the wizard — it introspects your built ROS 2 workspace via `ros2` and writes the entries for you (comments preserved):
 
 ```bash
-pip install 'ros2-systemd-manager[add]'
 ros2-systemd-manager add            # pick packages interactively
 ros2-systemd-manager add my_pkg     # add one package (path or name)
 ros2-systemd-manager add -a         # add every package in the workspace
@@ -177,7 +176,7 @@ Example generated entry:
   launch_command: ros2 launch foxglove_bridge foxglove_bridge_launch.xml port:=8765
 ```
 
-> **Note:** ROS introspection shells out to `ros2` after sourcing the workspace's `setup_script`, so the workspace must be built (`colcon build`) first. The `[add]` extra adds `questionary` (TUI) and `ruamel.yaml` (comment-preserving edits).
+> **Note:** ROS introspection shells out to `ros2` after sourcing the workspace's `setup_script`, so the workspace must be built (`colcon build`) first. The wizard's TUI (`questionary`) and comment-preserving YAML edits (`ruamel.yaml`) ship as regular dependencies.
 
 ## ROS DDS Environment (`set`)
 

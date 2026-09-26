@@ -46,13 +46,14 @@ def _collect_all_setup_scripts(
 # main entry
 # --------------------------------------------------------------------------- #
 def run_add(args, config: Dict[str, Any], config_path) -> None:
-    # Lazy imports so the base package works without the [add] extra.
+    # Lazy imports keep CLI startup light for non-add actions.
     try:
         from . import config_edit, ros_introspect, tui
     except Exception as exc:  # pragma: no cover - dependency guard
         err(
-            "The `add` action needs extra dependencies. "
-            "Install them with: pip install 'ros2-systemd-manager[add]'"
+            "This installation is missing required dependencies "
+            "(questionary / ruamel.yaml). Reinstall with: "
+            "pip install --force-reinstall ros2-systemd-manager"
         )
         err(f"({exc})")
         sys.exit(1)

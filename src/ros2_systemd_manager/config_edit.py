@@ -1,9 +1,8 @@
 """Comment-preserving edits to ``ros2_services.yaml`` via ruamel.yaml.
 
-The base package only depends on PyYAML for parsing; this module uses
-``ruamel.yaml`` (provided by the ``[add]`` extra) so the ``add`` wizard can
-append/replace service entries without destroying the user's comments and
-formatting.
+Plain config loading uses PyYAML; this module uses ``ruamel.yaml`` so the
+``add`` wizard can append/replace service entries without destroying the
+user's comments and formatting.
 """
 from pathlib import Path
 from typing import Any, List, Tuple
