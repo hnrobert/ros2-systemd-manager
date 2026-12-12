@@ -8,17 +8,15 @@ on failure (``ros2`` missing, workspace not built, package unknown, ...).
 The ``parse_*`` helpers are pure (no subprocess) so they can be unit-tested
 without a ROS environment.
 """
+import os
 import re
 import shlex
 import subprocess
-import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-from .runtime import err
-
-LAUNCH_GLOBS = ("*.launch.py", "*.launch.xml", "*.launch.yaml")
+LAUNCH_EXTENSIONS = {".py", ".xml", ".yaml", ".yml"}
 
 
 class RosIntrospectError(RuntimeError):
@@ -49,11 +47,11 @@ def parse_executables(output: str, package: Optional[str] = None) -> List[str]:
 
 
 # Matches an argument header: an indented (or not) 'name' (single or double quoted).
-_ARG_HEADER_RE = re.compile(r"^\s*['\"]([A-Za-z0-9_\.]+)['\"]\s*(.*)$")
+_ARG_HEADER_RE = re.compile(r"^\s*['\"]([A-Za-z0-9_.-]+)['\"]\s*:?\s*(.*)$")
 # A default value, tolerant across ROS 2 versions / quoting:
 #   (default: 'x') | default value: 'x' | default='x'
 _DEFAULT_RE = re.compile(
-    r"default(?:\s+value)?\s*[:=]\s*['\"]?(.*?)['\"]?\s*(?:\)|$)",
+    r"\(?default(?:\s+value)?\s*[:=]\s*(.*?)(?:\))?$",
     re.IGNORECASE,
 )
 
@@ -89,11 +87,15 @@ def parse_show_args(output: str) -> List[Dict[str, object]]:
             else:
                 break
         body = " ".join(desc_lines).strip()
-        dm = _DEFAULT_RE.search(rest + " " + body)
-        default: Optional[str] = dm.group(1).strip() if dm else None
-        # Strip a trailing parenthesis/whitespace artifact from the captured default.
-        if default:
-            default = default.rstrip(")").strip()
+        dm = _DEFAULT_RE.search(body)
+        default: Optional[str] = None
+        if dm:
+            default = dm.group(1).strip()
+            if len(default) >= 2 and default[0] in "\"'" and default[-1] == default[0]:
+                default = default[1:-1]
+            body = body[:dm.start()].strip()
+        if body == "no description given":
+            body = ""
         args.append(
             {
                 "name": name,
@@ -138,18 +140,19 @@ def run_ros(setup_scripts: List[Path], cmd: List[str]) -> str:
         raise RosIntrospectError(
             f"Could not run '{sh}' to source the workspace and invoke ros2."
         )
-    if proc.returncode != 0:
-        msg = proc.stderr.strip() or proc.stdout.strip()
-        raise RosIntrospectError(
-            f"`{' '.join(cmd)}` failed (exit {proc.returncode}): {msg[:400]}"
-        )
-    # ros2 itself may be missing (command not found surfaces in stderr/returncode).
-    if "ros2: not found" in (proc.stderr + proc.stdout) or "ros2: command not found" in (
-        proc.stderr + proc.stdout
-    ):
+    if proc.returncode == 127 and cmd[0] == "ros2":
         raise RosIntrospectError(
             "`ros2` was not found after sourcing the workspace setup. "
             "Is ROS 2 installed and the workspace built?"
+        )
+    if proc.returncode != 0:
+        msg = proc.stderr.strip() or proc.stdout.strip()
+        if not msg and cmd == ["printenv", "AMENT_PREFIX_PATH"]:
+            msg = "No ament package index is available. Source ROS 2 or build the workspace."
+        if msg.startswith("Traceback"):
+            msg = msg.splitlines()[-1]
+        raise RosIntrospectError(
+            f"`{' '.join(cmd)}` failed (exit {proc.returncode}): {msg[:400]}"
         )
     return proc.stdout
 
@@ -170,33 +173,35 @@ def list_workspace_packages(
     setup_scripts: List[Path], workspace_path: Path
 ) -> List[str]:
     """Packages whose install prefix is under ``workspace_path`` (workspace-local)."""
-    ws = str(workspace_path).rstrip("/")
-    local: List[str] = []
-    for pkg in list_packages(setup_scripts):
-        try:
-            prefix = package_prefix(setup_scripts, pkg)
-        except RosIntrospectError:
-            continue
-        if str(prefix).rstrip("/").startswith(ws):
-            local.append(pkg)
-    return local
+    ws = workspace_path.resolve()
+    return sorted(
+        pkg for pkg, prefix in package_prefixes(setup_scripts).items()
+        if prefix.resolve().is_relative_to(ws)
+    )
+
+
+def package_prefixes(setup_scripts: List[Path]) -> Dict[str, Path]:
+    """Read the ament resource index once, honoring ROS overlay precedence."""
+    paths = run_ros(setup_scripts, ["printenv", "AMENT_PREFIX_PATH"]).strip()
+    prefixes: Dict[str, Path] = {}
+    for entry in filter(None, paths.split(os.pathsep)):
+        prefix = Path(entry)
+        index = prefix / "share/ament_index/resource_index/packages"
+        if index.is_dir():
+            for marker in index.iterdir():
+                if marker.is_file() and not marker.name.startswith("."):
+                    prefixes.setdefault(marker.name, prefix)
+    return prefixes
 
 
 def list_launch_files(setup_scripts: List[Path], pkg: str) -> List[Path]:
     share = package_prefix(setup_scripts, pkg) / "share" / pkg / "launch"
     if not share.is_dir():
         return []
-    files: List[Path] = []
-    for glob in LAUNCH_GLOBS:
-        files.extend(sorted(share.glob(glob)))
-    # de-dup, preserve order
-    seen = set()
-    unique: List[Path] = []
-    for f in files:
-        if f not in seen:
-            seen.add(f)
-            unique.append(f)
-    return unique
+    return sorted(
+        path for path in share.rglob("*")
+        if path.suffix in LAUNCH_EXTENSIONS and path.is_file()
+    )
 
 
 def list_executables(setup_scripts: List[Path], pkg: str) -> List[str]:
@@ -235,74 +240,32 @@ def _read_package_name(pkg_dir: Path) -> Optional[str]:
     return None
 
 
-def _find_owning_workspace(
+def find_owning_workspace(
     workspace_paths: Dict[str, Path], target: Path
 ) -> Optional[str]:
-    tgt = str(target).rstrip("/")
-    for key, wpath in workspace_paths.items():
-        ws = str(wpath).rstrip("/")
-        if tgt == ws or tgt.startswith(ws + "/"):
-            return key
-    return None
+    target = target.resolve()
+    owners = [(key, path.resolve()) for key, path in workspace_paths.items()]
+    matching = [(key, path) for key, path in owners if target.is_relative_to(path)]
+    return max(matching, key=lambda item: len(item[1].parts))[0] if matching else None
 
 
-def resolve_target(
-    setup_scripts: List[Path],
+def resolve_package_path(
     workspace_paths: Dict[str, Path],
-    target: str,
+    path: Path,
 ) -> Tuple[str, str]:
-    """Resolve a path-or-package-name argument to ``(package, workspace_key)``.
-
-    Aborts (via ``err`` + ``sys.exit``) if the target does not belong to one of
-    the configured workspaces.
-    """
-    is_path = "/" in target or Path(target).exists()
-    if is_path:
-        p = Path(target).expanduser()
-        p = p if p.is_absolute() else (Path.cwd() / p)
-        p = p.resolve()
-        # The path may point at the package dir, or somewhere inside it.
-        owner = _find_owning_workspace(workspace_paths, p)
-        if not owner:
-            err(
-                f"Path '{target}' does not belong to any workspace in this config "
-                f"({', '.join(str(w) for w in workspace_paths.values())})."
-            )
-            sys.exit(1)
-        # Walk up to find package.xml.
-        pkg_name: Optional[str] = None
-        cur = p if p.is_dir() else p.parent
-        for candidate in [cur, *cur.parents]:
-            nm = _read_package_name(candidate)
-            if nm:
-                pkg_name = nm
-                break
-            if candidate == Path(workspace_paths[owner]).resolve():
-                break
-        if not pkg_name:
-            err(f"Could not find a package (package.xml) at or above '{target}'.")
-            sys.exit(1)
-        return pkg_name, owner
-
-    # Treat as a package name: confirm it exists and belongs to a workspace.
-    try:
-        all_pkgs = list_packages(setup_scripts)
-    except RosIntrospectError as exc:
-        err(str(exc))
-        sys.exit(1)
-    if target not in all_pkgs:
-        err(f"'{target}' is not a known ROS 2 package (`ros2 pkg list`).")
-        sys.exit(1)
-    try:
-        prefix = package_prefix(setup_scripts, target)
-    except RosIntrospectError as exc:
-        err(str(exc))
-        sys.exit(1)
-    owner = _find_owning_workspace(workspace_paths, prefix)
+    """Resolve a package directory or a file within it to its workspace."""
+    if not path.exists():
+        raise RosIntrospectError(f"Package path does not exist: {path}")
+    path = path.resolve()
+    owner = find_owning_workspace(workspace_paths, path)
     if not owner:
-        err(
-            f"Package '{target}' (prefix {prefix}) does not belong to any workspace "
-            f"in this config."
-        )
-        sys.exit(1)
-    return target, owner
+        raise RosIntrospectError(f"Path '{path}' does not belong to any selected workspace.")
+    workspace = workspace_paths[owner].resolve()
+    directory = path if path.is_dir() else path.parent
+    for candidate in (directory, *directory.parents):
+        name = _read_package_name(candidate)
+        if name:
+            return name, owner
+        if candidate == workspace:
+            break
+    raise RosIntrospectError(f"Could not find package.xml at or above '{path}'.")

@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 from typing import List, Optional
 
-from .config import (get_help_text, load_yaml_config,
+from .config import (load_yaml_config,
                      resolve_workspace_keys, validate_config)
 from .domain import preview_ros_env, resolve_rmw, set_ros_env
 from .makefile_gen import write_makefile
@@ -18,12 +18,7 @@ from .version_control import all_config_paths, all_tracked_units
 
 
 def _default_config_path() -> str:
-    local_candidate = Path.cwd() / "ros2_services.yaml"
-    package_candidate = Path(__file__).resolve(
-    ).parents[2] / "ros2_services.yaml"
-    if local_candidate.exists():
-        return str(local_candidate)
-    return str(package_candidate)
+    return str(Path.cwd() / "ros2_services.yaml")
 
 
 def _get_version() -> str:
@@ -38,6 +33,10 @@ _BARE = object()
 
 # Default values applied when a `set` option is requested without a value.
 _SET_DEFAULTS = {"domain_id": 0, "rmw": "cyclonedds", "localhost_only": 1}
+_ACTIONS = (
+    "init", "install", "apply", "update", "uninstall", "makefile", "list",
+    "add", "upgrade", "set", "completion",
+)
 
 
 def _confirm(prompt: str, default_yes: bool = False) -> bool:
@@ -77,6 +76,7 @@ def get_help_text() -> str:
         "                      No options, or a bare flag (-d/-r/-l without a value), prompts for\n"
         "                      confirmation before applying the default value(s).\n"
         "                      Add -n/--dry-run to preview which files would change (no write).\n\n"
+        "  completion bash     Print the Bash tab-completion script\n\n"
         "GLOBAL FLAGS (compose freely, e.g. `apply -g -a -f`):\n"
         "  -g/--global   operate across EVERY tracked config (every dir you have applied)\n"
         "  -a/--all      include explicit_start/explicit_stop services (override the guards)\n"
@@ -87,7 +87,6 @@ def get_help_text() -> str:
         "  sudo ros2-systemd-manager update                    # current directory only\n"
         "  sudo ros2-systemd-manager update -g                 # every tracked config\n"
         "  sudo ros2-systemd-manager apply -a                  # also start explicit_start services\n"
-        "  sudo ros2-systemd-manager uninstall -g -a -f        # everywhere, everything, no prompts\n"
         "  sudo ros2-systemd-manager set -d 42                 # write only ROS_DOMAIN_ID=42\n"
         "  sudo ros2-systemd-manager set -d 42 -r fastrtps     # write domain 42 + Fast DDS only\n"
         "  sudo ros2-systemd-manager set                       # confirm, then write all defaults\n"
@@ -123,13 +122,15 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "action",
         nargs="?",
-        help="Action to perform (default: actions.default_action in YAML)",
+        metavar="action",
+        choices=_ACTIONS,
+        help="Action to perform (see the list below).",
     )
     parser.add_argument(
         "target",
         nargs="?",
         default=None,
-        help="For 'add': a package path (relative/absolute) or package name to add.",
+        help="For 'add': a package name or path. For 'completion': the shell name.",
     )
     parser.add_argument(
         "-d", "--domain-id",
@@ -149,7 +150,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "-c", "--config",
         default=None,
-        help="Path to YAML config file (default: current dir or pkg default)",
+        help="Path to YAML config file (default: ./ros2_services.yaml)",
     )
     parser.add_argument(
         "-w", "--workspace-key",
@@ -186,7 +187,15 @@ def parse_args() -> argparse.Namespace:
         help="With 'add': after writing the config, run the 'update' action to apply it "
              "(this step requires root).",
     )
-    return parser.parse_args()
+    args = parser.parse_intermixed_args()
+    if args.action == "completion":
+        if args.target != "bash":
+            parser.error("usage: ros2-systemd-manager completion bash")
+    elif args.target is not None and args.action != "add":
+        parser.error(f"'{args.action}' does not accept a target")
+    if args.action == "list" and args.all:
+        parser.error("use 'list --global' for tracked units. Run 'makefile' to refresh a legacy Makefile.")
+    return args
 
 
 def _upgrade_self() -> None:
@@ -260,7 +269,7 @@ def _run_set(args: argparse.Namespace) -> None:
                     err(f"Invalid --localhost-only: {localhost} (must be 0 or 1)")
                     sys.exit(1)
 
-    if getattr(args, "dry_run", False):
+    if args.dry_run:
         preview_ros_env(domain_id=domain, rmw=rmw, localhost_only=localhost)
         return
 
@@ -279,11 +288,7 @@ def _run_set(args: argparse.Namespace) -> None:
             log("Aborted: nothing was changed.")
             return
 
-    try:
-        set_ros_env(domain_id=domain, rmw=rmw, localhost_only=localhost)
-    except ValueError as exc:
-        err(str(exc))
-        sys.exit(1)
+    set_ros_env(domain_id=domain, rmw=rmw, localhost_only=localhost)
 
 
 def _run_list(args: argparse.Namespace) -> None:
@@ -317,7 +322,9 @@ def _run_global(args: argparse.Namespace) -> None:
         try:
             cfg = load_yaml_config(Path(cp))
             validate_config(cfg)
-        except SystemExit:
+        except (SystemExit, ValueError, OSError) as exc:
+            if not isinstance(exc, SystemExit):
+                err(str(exc))
             log(f"Skipping {cp}: config not readable/invalid (will be cleaned by update).")
             continue
         workspace_keys = list(cfg.get("workspaces", {}).keys())
@@ -355,6 +362,11 @@ def run() -> None:
         _upgrade_self()
         return
 
+    if action_arg == "completion":
+        from .completion import bash_completion
+        print(bash_completion(_ACTIONS), end="")
+        return
+
     if action_arg == "set":
         if not args.dry_run:
             require_root()
@@ -366,6 +378,8 @@ def run() -> None:
         return
 
     if action_arg == "add":
+        if args.update:
+            require_root()
         config_path = Path(args.config) if args.config else Path(_default_config_path())
         config = load_yaml_config(config_path)
         validate_config(config)
@@ -386,7 +400,7 @@ def run() -> None:
     config = load_yaml_config(config_path)
     validate_config(config)
 
-    action = action_arg or config.get("actions", {}).get("default_action", "apply")
+    action = action_arg
     workspace_keys = resolve_workspace_keys(args.workspace_key, config)
     config_id = str(config_path.resolve())
 
@@ -405,14 +419,10 @@ def run() -> None:
                   include_explicit=args.all, force=args.force)
     elif action == "update":
         sync_update(config, workspace_keys, config_id,
-                    include_explicit=args.all, force=args.force)
+                    include_explicit=args.all, force=args.force,
+                    cleanup_stale=not args.workspace_key)
     elif action == "makefile":
         log("Skipping systemd operations; refreshing Makefile only.")
-    else:
-        err(f"Unsupported action: {action}")
-        print("")
-        print(get_help_text())
-        sys.exit(1)
 
     write_makefile(config, config_path)
 
@@ -429,6 +439,16 @@ def entrypoint() -> int:
         err(f"Missing configuration field: {exc}")
         print("")
         print(get_help_text())
+        return 1
+    except (OSError, ValueError) as exc:
+        err(str(exc))
+        return 1
+    except (KeyboardInterrupt, EOFError) as exc:
+        if isinstance(exc, KeyboardInterrupt):
+            print(file=sys.stderr)
+            err("Cancelled.")
+            return 130
+        err("Input ended before the action was confirmed.")
         return 1
     return 0
 

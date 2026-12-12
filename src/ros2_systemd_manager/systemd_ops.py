@@ -1,4 +1,5 @@
 import os
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -57,6 +58,34 @@ def _effective_setup_scripts(
     return _resolve_setup_scripts(workspace_path, setup_script_rel, setup_scripts)
 
 
+def _missing_setup_scripts(workspace_path: Path, workspace: dict, service: dict) -> List[Path]:
+    scripts = _effective_setup_scripts(
+        workspace_path, workspace.get("setup_script"), workspace.get("setup_scripts"),
+        service.get("setup_script"), service.get("setup_scripts"),
+    )
+    return [script for script in scripts if not script.is_file()]
+
+
+def _systemd_shell_argument(scripts: List[Path], command: str, ros_domain_id: Optional[int]) -> str:
+    command = f"exec {command}"
+    if ros_domain_id is not None:
+        # The login shell can read a different value from /etc/profile.
+        command = f"export ROS_DOMAIN_ID={ros_domain_id} && {command}"
+    # Keep legacy units byte-for-byte for commands and paths the old quoting
+    # already handles, so explicit_stop services can stay up across upgrades.
+    if not any(char in command for char in "'\\$%\t\r\n") and not any(
+        any(char in str(script) for char in "'\"\\$%\t\r\n") for script in scripts
+    ):
+        return "'" + "".join(f'source "{script}" && ' for script in scripts) + command + "'"
+    shell_command = "".join(f"source {shlex.quote(str(script))} && " for script in scripts)
+    # systemd parses and expands ExecStart before Bash sees the command.
+    escaped = (shell_command + command).translate(str.maketrans({
+        "\\": r"\\", '"': r'\"', "\n": r"\n", "\r": r"\r", "\t": r"\t",
+        "$": "$$", "%": "%%",
+    }))
+    return f'"{escaped}"'
+
+
 def build_unit_content(
     *,
     description: str,
@@ -91,8 +120,7 @@ def build_unit_content(
         workspace_path, setup_script_rel, setup_scripts,
         service_setup_script, service_setup_scripts,
     )
-    source_chain = " && ".join(f'source "{s}"' for s in scripts)
-    exec_prefix = f"{source_chain} && " if source_chain else ""
+    shell_command = _systemd_shell_argument(scripts, launch_command, ros_domain_id)
 
     after_targets = ["network-online.target", *depends_on]
     after_line = " ".join(after_targets)
@@ -112,7 +140,7 @@ User={user}
 Group={group}
 WorkingDirectory={workspace_path}
 Environment=HOME={home}
-{domain_env}ExecStart={shell} -lc '{exec_prefix}exec {launch_command}'
+{domain_env}ExecStart={shell} -lc {shell_command}
 {service_options_block}Restart={restart}
 RestartSec={restart_sec}
 
@@ -227,11 +255,7 @@ def install_only(config: Dict[str, Any], workspace_keys: List[str], config_path:
             # a service-level override (typical for globally installed
             # packages, e.g. /opt/ros/<distro>/setup.bash) must not depend
             # on this workspace being built.
-            scripts = _effective_setup_scripts(
-                workspace_path, setup_script_rel, setup_scripts,
-                service_setup_script, service_setup_scripts,
-            )
-            missing_scripts = [s for s in scripts if not s.is_file()]
+            missing_scripts = _missing_setup_scripts(workspace_path, workspace_cfg, svc)
             if missing_scripts:
                 for s in missing_scripts:
                     warn(f"Setup script not found: {s}")
@@ -466,20 +490,24 @@ def parse_units_from_makefile(makefile_path: Path) -> List[str]:
     return []
 
 
+def _confirm_unit_file_changes(unit_dir: Path, unit_names: List[str], force: bool) -> None:
+    for unit_name in unit_names:
+        if not check_and_prompt_for_modifications(unit_dir / unit_name, unit_name, force=force):
+            err(f"Operation cancelled during processing of {unit_name}.")
+            sys.exit(1)
+
+
 def remove_units(unit_dir: Path, unit_names: List[str], force: bool = False) -> None:
     """Disable/stop and remove specified unit files if they exist."""
     if not unit_names:
         return
 
+    _confirm_unit_file_changes(unit_dir, unit_names, force)
     log(f"Disabling and stopping removed units: {' '.join(unit_names)}")
     subprocess.run(["systemctl", "disable", "--now", *unit_names], check=False)
 
     for unit_name in unit_names:
         unit_file = unit_dir / unit_name
-
-        if not check_and_prompt_for_modifications(unit_file, unit_name, force=force):
-            err(f"Operation cancelled during processing of {unit_name}.")
-            sys.exit(1)
 
         if unit_file.exists():
             unit_file.unlink()
@@ -491,7 +519,10 @@ def remove_units(unit_dir: Path, unit_names: List[str], force: bool = False) -> 
     subprocess.run(["systemctl", "reset-failed"], check=False)
 
 
-def sync_update(config: Dict[str, Any], workspace_keys: List[str], config_path: str = "", include_explicit: bool = False, force: bool = False) -> None:
+def sync_update(
+    config: Dict[str, Any], workspace_keys: List[str], config_path: str = "",
+    include_explicit: bool = False, force: bool = False, *, cleanup_stale: bool = True,
+) -> None:
     """Stop old units, remove stale units, then install/start/enable current units.
 
     Stale cleanup is scoped to units previously installed by THIS config (matched
@@ -503,23 +534,29 @@ def sync_update(config: Dict[str, Any], workspace_keys: List[str], config_path: 
     systemd_cfg = config["systemd"]
     unit_dir = Path(systemd_cfg.get("unit_dir", "/etc/systemd/system"))
 
-    current_units = get_workspace_unit_names(config, workspace_keys)
-
+    current_units = set(get_workspace_unit_names(config, workspace_keys))
     previous_units = tracked_units_for_config(config_path)
 
-    # Don't stop explicit_stop services that are still defined, unless include_explicit.
-    guarded = _explicit_stop_units(config, workspace_keys)
-    stop_previous = (
-        previous_units
-        if include_explicit
-        else [u for u in previous_units if u not in guarded]
-    )
+    ready = set()
+    for key in workspace_keys:
+        workspace = config["workspaces"][key]
+        services = workspace.get("services", [])
+        if not services:
+            continue
+        path = Path(workspace["path"])
+        validate_workspace_for_install(path)
+        for service in services:
+            if not _missing_setup_scripts(path, workspace, service):
+                ready.add(service["unit_name"])
+
+    guarded = set() if include_explicit else _explicit_stop_units(config, workspace_keys)
+    stop_previous = [unit for unit in previous_units if unit in ready - guarded]
 
     if stop_previous:
         log(f"Stopping previous units before update: {' '.join(stop_previous)}")
         subprocess.run(["systemctl", "stop", *stop_previous], check=False)
 
-    stale_units = sorted(set(previous_units) - set(current_units))
+    stale_units = sorted(set(previous_units) - current_units) if cleanup_stale else []
     if stale_units:
         remove_units(unit_dir, stale_units, force=force)
     else:
@@ -555,16 +592,13 @@ def uninstall(config: Dict[str, Any], workspace_keys: List[str], include_explici
     if skipped:
         log(f"Keeping explicit_stop services (use -a/--all to remove): {', '.join(skipped)}")
 
+    _confirm_unit_file_changes(unit_dir, to_remove, force)
     log("Stopping and disabling services (if present)...")
     subprocess.run(["systemctl", "disable", "--now", *to_remove], check=False)
 
     log("Removing unit files...")
     for unit_name in to_remove:
         unit_file = unit_dir / unit_name
-
-        if not check_and_prompt_for_modifications(unit_file, unit_name, force=force):
-            err(f"Operation cancelled during processing of {unit_name}.")
-            sys.exit(1)
 
         if unit_file.exists():
             unit_file.unlink()
