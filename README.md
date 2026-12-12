@@ -20,9 +20,9 @@ If you've ever lost a robot stack to a reboot, juggled a dozen terminal tabs, or
 ## Highlights
 
 - **One YAML, many services** — workspaces, dependencies, capabilities, CPU affinity, per-service users, all declarative.
-- **Easy to use** — for example, `init` scaffolds a config + Makefile, `apply` deploys it, and `set` aligns your shell's DDS environment with your services; the generated Makefile gives you `make <op>-<service>` for every service, and `make <op>-all` for every tracked config.
+- **Easy to use** — `init` creates a config and Makefile, `apply` deploys the services, and the Makefile gives you `make <op>-<service>` for each service and `make <op>-global` for every tracked config.
 - **Reconcile, don't replace** — `update` stops old units, removes stale ones, and brings the current set online — scoped to the current directory so you never nuke a *different* project's services.
-- **Multi-project friendly** — keep a separate `ros2_services.yaml` per project directory; `--all` reaches across all of them when you really mean it.
+- **Multi-project friendly** — keep a separate `ros2_services.yaml` per project directory and use `--global` to reach every tracked project.
 - **Safe by default** — MD5-tracked unit files, manual-edit detection with diffing + archiving, and a confirmation prompt before overwriting anything you touched by hand.
 - **Zero magic** — it writes ordinary systemd unit files you can read, `systemctl status`, and debug like any other service.
 
@@ -37,6 +37,7 @@ If you've ever lost a robot stack to a reboot, juggled a dozen terminal tabs, or
     - [Action reference](#action-reference)
     - [Scoping: current directory vs. `--global`](#scoping-current-directory-vs---global)
   - [Adding services interactively (`add`)](#adding-services-interactively-add)
+    - [Bash completion](#bash-completion)
   - [ROS DDS Environment (`set`)](#ros-dds-environment-set)
     - [When to use it](#when-to-use-it)
     - [What gets written](#what-gets-written)
@@ -66,56 +67,61 @@ If you've ever lost a robot stack to a reboot, juggled a dozen terminal tabs, or
 
 ## Quick start
 
-```bash
-# 1. install
-sudo pip install ros2-systemd-manager
+Install the CLI as shown below, then run these commands in your built ROS 2 workspace.
 
-# 2. in your ROS 2 workspace, generate a config + Makefile
+```bash
 ros2-systemd-manager init
 
-# 3. edit ros2_services.yaml to match your stack, then deploy
-sudo make apply
+# Replace the sample services with yours, or set services: [] and run
+# ros2-systemd-manager add to choose packages from the workspace.
+make apply SCRIPT="$(command -v ros2-systemd-manager)"
 
-# 4. live happily ever after
-make status          # how is everything doing?
-make logs            # tail all services
+make status
+make logs
 ```
 
 That's it. Your launch tasks now survive reboots and restart themselves on failure.
 
 ## Installation
 
-> **Note:** Designed for **Linux with systemd**. Requires Python 3.9+ and pip. Use `sudo` for installation so it can manage systemd units.
+The CLI requires Linux with systemd and Python 3.9 or later. On Ubuntu 24.04,
+install into a virtual environment to keep the system Python unchanged.
+Install `python3-venv` first if needed.
 
 ```bash
-sudo pip install ros2-systemd-manager
-ros2-systemd-manager -v          # sanity check
+python3 -m venv "$HOME/.venvs/ros2-systemd-manager"
+"$HOME/.venvs/ros2-systemd-manager/bin/python" -m pip install ros2-systemd-manager
+export PATH="$HOME/.venvs/ros2-systemd-manager/bin:$PATH"
+ros2-systemd-manager --version
 ```
+
+For direct root actions from a virtual environment, pass the full executable
+path, e.g. `sudo "$(command -v ros2-systemd-manager)" apply`.
 
 ## CLI
 
 ```bash
-ros2-systemd-manager [-v] [-c CONFIG] [-w WORKSPACE_KEY] [-f] [-a] [-g] [-n] [-d [N]] [-r [NAME]] [-l [0|1]] [action]
+ros2-systemd-manager [options] action [target]
 ```
 
 | Option | Description |
 | --- | --- |
 | `-v`, `--version` | Show the program's version number and exit. |
-| `-c`, `--config PATH` | Path to the YAML config (default: `./ros2_services.yaml`, then the packaged default). |
+| `-c`, `--config PATH` | Path to the YAML config (default: `./ros2_services.yaml`). |
 | `-w`, `--workspace-key KEY` | Operate on a single workspace key (default: all workspaces in the config). |
 | `-f`, `--force` | **Skip all confirmation prompts** (assume yes): the manual-modification archive prompt, the `set` defaults-confirmation, and `init` overwrite. |
 | `-a`, `--all` | Include services marked `explicit_start`/`explicit_stop` in the operation (override the per-service guards). Applies to `install`/`apply`/`update`/`uninstall`. **For `add`: add every package in the workspace** (skip the package picker). |
 | `-g`, `--global` | Operate across **all** tracked configs (every directory ever installed), not just the current one. Applies to `install`/`apply`/`update`/`uninstall`/`list`. |
 | `-n`, `--dry-run` | With `set`: list the rc/profile files that would change (and the exact lines that would be written) **without modifying anything**. Does not require root. |
-| `-u`, `--update` | With `add`: after writing the config, run `update` to apply it (that step requires root). |
+| `-u`, `--update` | With `add`: update the affected workspaces after writing the config. Requires root before the wizard starts. |
 | `target` (positional) | With `add`: a package path (relative/absolute) or package name to add; omitted → interactive discovery. |
-| `-d`, `--domain-id [N]` | `ROS_DOMAIN_ID` for `set` (default `0`). Bare `-d` applies the default after confirmation. |
+| `-d`, `--domain-id [N]` | `ROS_DOMAIN_ID` for `set` (0–232, default `0`). Bare `-d` applies the default after confirmation. |
 | `-r`, `--rmw [NAME]` | RMW for `set`: `cyclonedds` \| `fastrtps` (default `cyclonedds`). Bare `-r` applies the default after confirmation. |
 | `-l`, `--localhost-only [0\|1]` | `ROS_LOCALHOST_ONLY` for `set` (default `1`). Bare `-l` applies the default after confirmation. |
 
 These three flags are **orthogonal and compose freely**, e.g. `apply -g -a -f` = every config, every service (including explicit ones), no prompts.
 
-**Actions:** `init` · `install` · `apply` · `uninstall` · `update` · `makefile` · `list` · `add` · `set` · `upgrade`
+**Actions:** `init` · `install` · `apply` · `uninstall` · `update` · `makefile` · `list` · `add` · `set` · `upgrade` · `completion bash`
 
 ### Action reference
 
@@ -141,7 +147,7 @@ Keep a **separate `ros2_services.yaml` in each project directory**, and every ac
 sudo ros2-systemd-manager update           # only this project
 sudo ros2-systemd-manager update -g        # every tracked project
 sudo ros2-systemd-manager uninstall -g     # every tracked project
-ros2-systemd-manager list --global         # see everything the tool manages
+sudo "$(command -v ros2-systemd-manager)" list --global
 ```
 
 > **Migration:** units tracked before this feature have no recorded origin. They're left untouched by default `update`/`uninstall` (safe) and still swept by `--global`. Origins attach the next time you `apply`/`update` each config.
@@ -154,19 +160,20 @@ Instead of hand-writing service entries, run the wizard — it introspects your 
 ros2-systemd-manager add            # pick packages interactively
 ros2-systemd-manager add my_pkg     # add one package (path or name)
 ros2-systemd-manager add -a         # add every package in the workspace
-ros2-systemd-manager add -a -u      # ...then run update to deploy them
+ros2-systemd-manager add -a .       # add every package in this workspace directory
+sudo "$(command -v ros2-systemd-manager)" add -u my_pkg
 ```
 
 The flow:
 
-1. **Choose packages** — with no `target`, multi-select from the workspace-local packages (`ros2 pkg list`, filtered to packages built under the workspace). A `target` (path or package name) adds just that one; `-a` adds all. A path/package that doesn't belong to a configured workspace aborts.
+1. **Choose packages** — type to filter workspace-local packages, then use Space to select them and Enter to continue. A package name or path selects a single package. Use `-a` to skip the package picker.
 2. **Choose how to run each package** — single-select one of its launch files (`share/<pkg>/launch/*`) or `ros2 run` executables (`ros2 pkg executables`).
 3. **Parameters**:
    - **Launch file** — `ros2 launch <pkg> <file> --show-args` is parsed for declared arguments; you're prompted for each (default pre-filled, required enforced) and they become `arg:=value` tokens.
    - **Executable** — enter `key:=value` params manually (ROS 2 doesn't expose exec params statically). If the package ships a `config/` directory, you can pick a file to append as `--params-file`.
 4. **Name & describe** — confirm/edit the generated `unit_name` (`ros2-<pkg>.service` for launch, `ros2-<pkg>-<exec>.service` for executables) and `description`.
 5. **Conflicts** — if a `unit_name` already exists you choose per service: **Overwrite this / Always overwrite / Skip this / Always skip**.
-6. **Preview & write** — confirm, then the entries are appended/replaced in `ros2_services.yaml` (round-trip YAML, comments preserved). With `-u`, `update` runs immediately to deploy (requires root).
+6. **Preview & write** — confirm to save the entries and refresh the Makefile fragment. Overwriting updates the wizard fields and preserves other service settings. With `-u`, the affected workspaces are then deployed.
 
 Example generated entry:
 
@@ -176,7 +183,19 @@ Example generated entry:
   launch_command: ros2 launch foxglove_bridge foxglove_bridge_launch.xml port:=8765
 ```
 
-> **Note:** ROS introspection shells out to `ros2` after sourcing the workspace's `setup_script`, so the workspace must be built (`colcon build`) first. The wizard's TUI (`questionary`) and comment-preserving YAML edits (`ruamel.yaml`) ship as regular dependencies.
+Build the workspace with `colcon build` before running the wizard. To deploy a package installed outside the configured workspaces, define a service with its own `setup_script`.
+
+### Bash completion
+
+Run this in Bash, or add it to `~/.bashrc` to enable completion in new sessions.
+
+```bash
+source <(ros2-systemd-manager completion bash)
+```
+
+Tab completes actions, action-specific flags, config paths and package
+directory paths. The Makefile continues to provide service targets such as
+`make start-<service>` for Make completion.
 
 ## ROS DDS Environment (`set`)
 
@@ -217,18 +236,20 @@ ros2-systemd-manager set -d 42 --dry-run               # preview which files/lin
 [INFO] Dry run — no files will be changed.
   [update ] /home/alice/.bashrc
            update: export ROS_DOMAIN_ID=42  # modified by alice on 2026-07-03 10:00:00 using ros2-systemd-manager
-  [create ] /home/alice/.bash_profile
+  [create ] /home/alice/.zshrc
            append: export ROS_DOMAIN_ID=42  # modified by alice on 2026-07-03 10:00:00 using ros2-systemd-manager
 ```
 
 ### Files touched & safety
 
-Considered files: per-user `.bashrc`, `.bash_profile`, `.zshrc`, `.profile` (for the invoking user under `sudo`, the effective user, and `/root`), plus `/etc/profile` and `/etc/environment`. Under `sudo` it targets `SUDO_USER`'s home so *your* rc files are updated (not just `/root`).
+The tool updates `.bashrc`, `.zshrc`, `.profile` and the existing Bash login file
+(`.bash_profile` or `.bash_login`) for the invoking user, the effective user
+and `/root`. It also updates `/etc/profile` and `/etc/environment`.
 
 - **New files are created and owned by the right user.** rc/profile files that don't yet exist are created, then `chown`ed to match their parent (home) directory's owner — so a `sudo` run never leaves a root-owned file in your home you can't read or edit. (`/etc/` files stay root-owned, correctly.)
 - **Ownership follows the home directory** — whether created or updated, every file stays readable/writable by its user.
 - **Existing settings update in place** — values change on the original line (never duplicated); re-running with the same values is a no-op.
-- **Every effective line is annotated** with who/when, e.g.:
+- Shell profiles use `export KEY=value`. `/etc/environment` uses `KEY=value`. Each effective line records who changed it and when.
 
   ```bash
   export ROS_DOMAIN_ID=0  # modified by alice on 2026-06-30 12:34:56 using ros2-systemd-manager
@@ -255,7 +276,7 @@ Generates:
 ## YAML reference
 
 **Required top-level sections:** `systemd`, `runtime`, `workspaces`.
-**Optional:** `actions` (e.g. `default_action`; default `apply`), `makefile`.
+The optional `makefile` section configures the generated fragment. Pass a CLI action explicitly.
 
 ### `systemd` — unit placement
 
@@ -319,84 +340,8 @@ Both are overridden by `-a`/`--all`, and they compose with `enable` and `-g`/`--
 
 ### Example YAML configuration
 
-```yaml
-systemd:
-  unit_dir: /etc/systemd/system
-  wanted_by: multi-user.target
-
-runtime:
-  # Default runtime identity for services when use_root is omitted or false.
-  # Set service.use_root: true to force that specific service to run as root.
-  user: user
-  group: user
-  home: /home/user
-  shell: /bin/bash
-  restart: on-failure
-  restart_sec: 3
-
-workspaces:
-  default_ws: # Workspace key, selectable via --workspace-key
-    path: /home/user/default_ws
-    setup_script: install/setup.bash
-    # setup_scripts: # Optional: use instead of setup_script to source multiple scripts in order
-    #   - /opt/ros/humble/setup.bash
-    #   - install/setup.bash
-    # ros_domain_id: 0 # Optional: set ROS_DOMAIN_ID to isolate DDS traffic for this workspace
-    services:
-      # Example of a service that:
-      #  - is guarded by explicit_stop: not auto-stopped/removed, and only reinstalled/restarted on config change
-      - unit_name: ros2-foxglove-bridge.service
-        description: ROS2 Foxglove Bridge
-        explicit_stop: true # Optional: default false. Guards a long-running service. It is excluded from default
-                            # `make stop`/`disable`, `uninstall`, and `update`'s stop-previous. During `apply`/`update`
-                            # it is LEFT RUNNING unless its config changed — then you're asked to reinstall/restart it
-                            # (default yes; `-f` skips the prompt; `-a/--all` forces inclusion).
-                            # Stop/restart it on demand via `make stop-ros2-foxglove-bridge` / `make restart-...`.
-        launch_command: ros2 launch foxglove_bridge foxglove_bridge_launch.xml
-
-      # Example of a service that:
-      #  - Requires specific capabilities (CAP_NET_RAW, CAP_NET_ADMIN) to run without root
-      - unit_name: ros2-soem-bringup.service
-        description: ROS2 Simple Open EtherCAT Master Bringup (https://github.com/AIMEtherCAT/EcatV2_Master)
-        use_root: false # Optional: default false. When true, force this service to run as root.
-        service_options: # Example of granting specific capabilities to a service without running as root
-          - CapabilityBoundingSet=CAP_NET_RAW CAP_NET_ADMIN
-          - AmbientCapabilities=CAP_NET_RAW CAP_NET_ADMIN
-        launch_command: ros2 launch soem_bringup bringup.launch.py
-
-      # Example of a service that:
-      #  - Depends on another service (ros2-soem-bringup.service)
-      #  - May perform dangerous operations (e.g. motor control) and
-      #  - should not be auto-started on boot (enable: false) and
-      #  - should not be started with other services by default (explicit_start: true)
-      - unit_name: ros2-infantry-chassis.service
-        description: ROS2 Infantry Chassis Controller
-        depends_on:
-          - ros2-soem-bringup.service
-        explicit_start: true # Optional: default false. When true, this service is NOT auto-started by
-                             # apply / make start / make enable / make restart — start it on demand via
-                             # `make start-ros2-infantry-chassis`, or include the generally commands with `-a/--all`.
-                             # Note: explicit_start does NOT prevent auto-start on boot if enable: true.
-        enable: false # Optional: default true. Start on demand, do not auto-start on boot
-        launch_command: ros2 launch infantry_controller infantry_chassis.launch.py
-
-      # Example of a service that uses CPU affinity to restrict which cores it can run on.
-      - unit_name: ros2-sp-vision-autoaim.service
-        description: TongjiSuperPower/sp_vision_25 Auto Aim (via self defined sp_vision_launch)
-        service_options:
-          - CPUAffinity=1 2 3 # Example of setting CPU affinity for a service
-        launch_command: ros2 launch sp_vision_launch sp_vision.launch.py config:=sentry.yaml
-
-  # You can define additional workspaces with their own services here, e.g.:
-  # another_ws:
-  #   path: ...
-  #   ros_domain_id: 42 # Isolate this workspace on DDS domain 42
-  #   setup_script: install/setup.bash
-  #   ...
-
-```
-
-This demonstrates: `systemd` placement, shared `runtime` defaults, multiple `workspaces`, `depends_on` ordering, `service_options` for capabilities/CPU affinity, `enable: false`, `ros_domain_id` DDS isolation, and multi-source `setup_scripts`.
+See the [bundled example](src/ros2_systemd_manager/ros2_services.example.yaml)
+for the same template used by `init`.
 
 ### Generated unit structure
 
@@ -426,6 +371,10 @@ WantedBy=<wanted_by>
 ```
 
 ## Generated Makefile
+
+Run `ros2-systemd-manager makefile` when upgrading from a fragment with
+`*-all` targets. Current fragments use `*-global` for every tracked config
+and `ALL=1` to include guarded services.
 
 Every project gets an intuitive Makefile of `systemctl` shortcuts, derived from its `workspaces`:
 
@@ -520,7 +469,7 @@ Add `-g`/`--global` — it operates on every config the tool has ever installed:
 sudo ros2-systemd-manager apply -g       # apply every tracked project
 sudo ros2-systemd-manager update -g      # reconcile every tracked project
 sudo ros2-systemd-manager uninstall -g   # uninstall every tracked project
-ros2-systemd-manager list --global       # see everything the tool manages
+sudo "$(command -v ros2-systemd-manager)" list --global
 ```
 
 The generated Makefile offers the same as `make apply-global`, `make update-global`, `make uninstall-global`, etc. Add `-a` to also include `explicit_start`/`explicit_stop` services, and `-f` to skip prompts.

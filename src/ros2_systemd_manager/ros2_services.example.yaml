@@ -1,7 +1,7 @@
 # ROS2 systemd automation configuration
 #
 # Notes:
-# 1) actions.default_action defines the action used when no CLI action is provided
+# 1) choose a CLI action explicitly (for example, install or apply)
 # 2) workspaces can define multiple ROS2 workspaces, each with its own services
 # 3) each service is converted into a dedicated systemd unit file
 #    TIP: instead of writing services by hand, run `ros2-systemd-manager add`
@@ -44,11 +44,7 @@
 # - uninstall              Uninstall (stop, disable, remove unit files)
 # - update                 Stop this config's previous units, remove its stale units, then install/start/enable current units
 # - makefile               Regenerate Makefile only (no systemd changes)
-# - list                   Print this config's unit names (list --all: every tracked config)
-
-# Optional; when omitted, default action is `apply`.
-# actions:
-#   default_action: apply
+# - list                   Print this config's unit names (list --global: every tracked config)
 
 # Optional; when omitted defaults are used.
 # makefile:

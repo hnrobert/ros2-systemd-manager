@@ -7,52 +7,10 @@ import yaml
 from .runtime import err
 
 
-def get_help_text() -> str:
-    """Return the help text for the CLI."""
-    return (
-        "SUPPORTED ACTIONS:\n"
-        "  init                Create a default YAML template and Makefile\n"
-        "  install             Install unit files but do not start them\n"
-        "  apply               Install, start, and enable unit files on boot\n"
-        "  update              Sync systemd with YAML for THIS config (scoped per directory)\n"
-        "  uninstall           Stop, disable, and securely remove unit files\n"
-        "  makefile            Regenerate the local Makefile helper only\n"
-        "  list                Print this config's unit names (add --global for every tracked config)\n"
-        "  add [target]        Interactively discover ROS 2 packages/launch/executables and add them\n"
-        "                      as services. Optional target = path or package.\n"
-        "                      -a adds all packages; -u runs update afterwards to apply the config.\n"
-        "  upgrade             Self-upgrade this CLI tool remotely via pip\n"
-        "  set [options]       Write ROS DDS env into shell profile/rc files (only keys you pass):\n"
-        "                      ROS_DOMAIN_ID / RMW_IMPLEMENTATION / ROS_LOCALHOST_ONLY\n"
-        "                        -d/--domain-id [N]             (default 0)\n"
-        "                        -r/--rmw [cyclonedds|fastrtps] (default cyclonedds)\n"
-        "                        -l/--localhost-only [0|1]      (default 1)\n"
-        "                      No options, or a bare flag (-d/-r/-l without a value), prompts for\n"
-        "                      confirmation before applying the default value(s).\n"
-        "                      Add -n/--dry-run to preview which files would change (no write).\n\n"
-        "GLOBAL FLAGS (compose freely, e.g. `apply -g -a -f`):\n"
-        "  -g/--global   operate across EVERY tracked config (every dir you have applied)\n"
-        "  -a/--all      include explicit_start/explicit_stop services (override the guards)\n"
-        "  -f/--force    skip all confirmation prompts (assume yes)\n\n"
-        "EXAMPLES:\n"
-        "  ros2-systemd-manager init --force\n"
-        "  sudo ros2-systemd-manager apply --config ./ros2_services.yaml\n"
-        "  sudo ros2-systemd-manager update                    # current directory only\n"
-        "  sudo ros2-systemd-manager update -g                 # every tracked config\n"
-        "  sudo ros2-systemd-manager apply -a                  # also start explicit_start services\n"
-        "  sudo ros2-systemd-manager uninstall -g -a -f        # everywhere, everything, no prompts\n"
-        "  sudo ros2-systemd-manager set -d 42                 # write only ROS_DOMAIN_ID=42\n"
-        "  sudo ros2-systemd-manager set -d 42 -r fastrtps     # write domain 42 + Fast DDS only\n"
-        "  sudo ros2-systemd-manager set                       # confirm, then write all defaults\n"
-        "  ros2-systemd-manager set -d 42 --dry-run            # preview files/lines, change nothing\n"
-        "  ros2-systemd-manager list --global                  # print every tracked unit"
-    )
-
-
 def load_yaml_config(config_path: Path) -> Dict[str, Any]:
     """Load and parse YAML configuration."""
     if not config_path.exists():
-        err("Configuration file (ros2_services.yaml) does not found in current directory.")
+        err(f"Configuration file not found: {config_path}")
         print("")
         print("To get started, run the following command in your workspace directory:")
         print("  ros2-systemd-manager init")
@@ -60,8 +18,11 @@ def load_yaml_config(config_path: Path) -> Dict[str, Any]:
         print("This will create a default ros2_services.yaml config and makefiles.")
         sys.exit(1)
 
-    with config_path.open("r", encoding="utf-8") as f:
-        data = yaml.safe_load(f)
+    try:
+        with config_path.open("r", encoding="utf-8") as f:
+            data = yaml.safe_load(f)
+    except yaml.YAMLError as exc:
+        raise ValueError(f"Invalid YAML in {config_path}: {exc}") from exc
 
     if not isinstance(data, dict):
         err("Invalid configuration format: top-level must be a mapping.")
@@ -104,6 +65,12 @@ def validate_config(config: Dict[str, Any]) -> None:
             sys.exit(1)
 
         setup_scripts = workspace_cfg.get("setup_scripts")
+        setup_script = workspace_cfg.get("setup_script")
+        if setup_script is not None and (
+            not isinstance(setup_script, str) or not setup_script.strip()
+        ):
+            err(f"workspace '{workspace_key}' setup_script must be a non-empty string.")
+            sys.exit(1)
         if setup_scripts is not None:
             if not isinstance(setup_scripts, list) or not all(
                 isinstance(s, str) and s.strip() for s in setup_scripts
@@ -184,8 +151,6 @@ def resolve_workspace_keys(cli_workspace_key: Optional[str], config: Dict[str, A
         if cli_workspace_key not in workspaces:
             err(f"Workspace key not found: {cli_workspace_key}")
             print(f"Available workspace keys: {', '.join(workspaces.keys())}")
-            print("")
-            print(get_help_text())
             sys.exit(1)
         return [cli_workspace_key]
 

@@ -6,11 +6,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional
 
-# Per-user rc files touched within each considered home directory. Both .profile
-# and .bash_profile are included because a login bash reads only the FIRST of
-# (.bash_profile, .bash_login, .profile) — writing .profile alone is silently
-# skipped when .bash_profile exists.
-_PER_USER_RC_NAMES = (".bashrc", ".bash_profile", ".zshrc", ".profile")
+# A login Bash reads only the first of .bash_profile, .bash_login and .profile.
+_PER_USER_RC_NAMES = (".bashrc", ".zshrc", ".profile")
 
 
 def _candidate_homes() -> List[Path]:
@@ -49,11 +46,19 @@ def _rc_files() -> List[Path]:
     seen: set = set()
     for home in _candidate_homes():
         if home.is_dir():
-            for name in _PER_USER_RC_NAMES:
-                f = home / name
-                if f not in seen:
-                    seen.add(f)
-                    files.append(f)
+            paths = [home / name for name in _PER_USER_RC_NAMES]
+            for name in (".bash_profile", ".bash_login"):
+                existing_profile = home / name
+                try:
+                    if existing_profile.is_file():
+                        paths.append(existing_profile)
+                        break
+                except PermissionError:
+                    break
+            for path in paths:
+                if path not in seen:
+                    seen.add(path)
+                    files.append(path)
     for f in (Path("/etc/profile"), Path("/etc/environment")):
         if f not in seen:
             seen.add(f)
@@ -104,7 +109,7 @@ def resolve_rmw(value: str) -> str:
     """
     if value in _RMW_ALIASES:
         return _RMW_ALIASES[value]
-    if value.startswith("rmw_"):
+    if re.fullmatch(r"rmw_[a-zA-Z0-9_]+", value):
         return value
     raise ValueError(
         f"Unknown RMW value: {value!r}. Use one of: {', '.join(_RMW_ALIASES)} "
@@ -166,6 +171,8 @@ def _build_assignments(
     """Build the {env_var: value} map for the requested DDS settings (None = skip)."""
     assignments: Dict[str, str] = {}
     if domain_id is not None:
+        if not 0 <= domain_id <= 232:
+            raise ValueError(f"Invalid ROS_DOMAIN_ID: {domain_id} (must be from 0 to 232).")
         assignments["ROS_DOMAIN_ID"] = str(domain_id)
     if rmw is not None:
         assignments["RMW_IMPLEMENTATION"] = resolve_rmw(rmw)
@@ -178,6 +185,8 @@ def _compute_changes(
     text: str,
     assignments: Dict[str, str],
     annotation: str,
+    *,
+    export: bool = True,
 ) -> tuple:
     """Compute the result of applying `assignments` to `text`.
 
@@ -190,12 +199,14 @@ def _compute_changes(
     changes: List[tuple] = []
     for key, value in assignments.items():
         desired_value = str(value)
-        desired_line = f"export {key}={desired_value}  {annotation}"
+        prefix = "export " if export else ""
+        desired_line = f"{prefix}{key}={desired_value}  {annotation}"
         pattern = _var_line_pattern(key)
         matches = list(pattern.finditer(new_text))
         if matches:
             if all(
                 _extract_assignment_value(m.group(0), key) == desired_value
+                and (export or not m.group(0).lstrip().startswith(("export ", "export\t")))
                 for m in matches
             ):
                 continue
@@ -247,7 +258,9 @@ def _update_rc_file(
         err(f"Permission denied: {rc_file} (try with sudo)")
         return "skipped"
 
-    new_text, _changes = _compute_changes(text, assignments, annotation)
+    new_text, _changes = _compute_changes(
+        text, assignments, annotation, export=rc_file != Path("/etc/environment"),
+    )
 
     if new_text == text:
         return "unchanged"
@@ -353,15 +366,16 @@ def preview_ros_env(
 
     any_change = False
     for rc_file in _rc_files():
-        if not rc_file.parent.is_dir():
-            continue
-        existed = rc_file.is_file()
         try:
+            existed = rc_file.is_file()
             text = rc_file.read_text(encoding="utf-8", errors="ignore") if existed else ""
         except PermissionError:
             print(f"  [denied ] {rc_file}")
+            any_change = True
             continue
-        _new_text, changes = _compute_changes(text, assignments, annotation)
+        _new_text, changes = _compute_changes(
+            text, assignments, annotation, export=rc_file != Path("/etc/environment"),
+        )
         if not changes:
             continue
         any_change = True

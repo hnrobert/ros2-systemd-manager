@@ -19,10 +19,6 @@ def _have_questionary() -> bool:
         return False
 
 
-def _is_interactive() -> bool:
-    return sys.stdin.isatty()
-
-
 # --------------------------------------------------------------------------- #
 # multi-select
 # --------------------------------------------------------------------------- #
@@ -34,8 +30,12 @@ def multi_select(message: str, choices: List[str]) -> List[str]:
         import questionary
         from questionary import Choice
         result = questionary.checkbox(
-            message, choices=[Choice(c, value=c) for c in choices]
-        ).ask()
+            message,
+            choices=[Choice(c, value=c) for c in choices],
+            use_search_filter=True,
+            use_jk_keys=False,
+            instruction="(type to filter, Space to select, Enter to confirm)",
+        ).unsafe_ask()
         return result or []
     # fallback: numbered, comma-separated indices
     print(message)
@@ -66,7 +66,7 @@ def single_select(message: str, choices: List[str], allow_skip: bool = False) ->
         from questionary import Choice
         result = questionary.select(
             message, choices=[Choice(c, value=c) for c in opts]
-        ).ask()
+        ).unsafe_ask()
         if result is None or result == "(skip)":
             return None
         return result
@@ -87,7 +87,7 @@ def single_select(message: str, choices: List[str], allow_skip: bool = False) ->
 def confirm(message: str, default: bool = True) -> bool:
     if _have_questionary():
         import questionary
-        return bool(questionary.confirm(message, default=default).ask())
+        return bool(questionary.confirm(message, default=default).unsafe_ask())
     suffix = "[Y/n]" if default else "[y/N]"
     raw = input(f"{message} {suffix} ").strip().lower()
     if raw == "":
