@@ -66,11 +66,8 @@ def _missing_setup_scripts(workspace_path: Path, workspace: dict, service: dict)
     return [script for script in scripts if not script.is_file()]
 
 
-def _systemd_shell_argument(scripts: List[Path], command: str, ros_domain_id: Optional[int]) -> str:
+def _systemd_shell_argument(scripts: List[Path], command: str) -> str:
     command = f"exec {command}"
-    if ros_domain_id is not None:
-        # The login shell can read a different value from /etc/profile.
-        command = f"export ROS_DOMAIN_ID={ros_domain_id} && {command}"
     # Keep legacy units byte-for-byte for commands and paths the old quoting
     # already handles, so explicit_stop services can stay up across upgrades.
     if not any(char in command for char in "'\\$%\t\r\n") and not any(
@@ -120,7 +117,7 @@ def build_unit_content(
         workspace_path, setup_script_rel, setup_scripts,
         service_setup_script, service_setup_scripts,
     )
-    shell_command = _systemd_shell_argument(scripts, launch_command, ros_domain_id)
+    shell_command = _systemd_shell_argument(scripts, launch_command)
 
     after_targets = ["network-online.target", *depends_on]
     after_line = " ".join(after_targets)
@@ -490,24 +487,20 @@ def parse_units_from_makefile(makefile_path: Path) -> List[str]:
     return []
 
 
-def _confirm_unit_file_changes(unit_dir: Path, unit_names: List[str], force: bool) -> None:
-    for unit_name in unit_names:
-        if not check_and_prompt_for_modifications(unit_dir / unit_name, unit_name, force=force):
-            err(f"Operation cancelled during processing of {unit_name}.")
-            sys.exit(1)
-
-
 def remove_units(unit_dir: Path, unit_names: List[str], force: bool = False) -> None:
     """Disable/stop and remove specified unit files if they exist."""
     if not unit_names:
         return
 
-    _confirm_unit_file_changes(unit_dir, unit_names, force)
     log(f"Disabling and stopping removed units: {' '.join(unit_names)}")
     subprocess.run(["systemctl", "disable", "--now", *unit_names], check=False)
 
     for unit_name in unit_names:
         unit_file = unit_dir / unit_name
+
+        if not check_and_prompt_for_modifications(unit_file, unit_name, force=force):
+            err(f"Operation cancelled during processing of {unit_name}.")
+            sys.exit(1)
 
         if unit_file.exists():
             unit_file.unlink()
@@ -529,7 +522,8 @@ def sync_update(
     via the .origin sidecar), so updating one ros2_services.yaml never removes
     units that belong to another directory's config. explicit_stop services
     currently defined are left running during the stop-previous step unless
-    `include_explicit` is set.
+    `include_explicit` is set. Services with missing setup scripts remain
+    running. A workspace-only update defers stale cleanup to a full update.
     """
     systemd_cfg = config["systemd"]
     unit_dir = Path(systemd_cfg.get("unit_dir", "/etc/systemd/system"))
@@ -592,13 +586,16 @@ def uninstall(config: Dict[str, Any], workspace_keys: List[str], include_explici
     if skipped:
         log(f"Keeping explicit_stop services (use -a/--all to remove): {', '.join(skipped)}")
 
-    _confirm_unit_file_changes(unit_dir, to_remove, force)
     log("Stopping and disabling services (if present)...")
     subprocess.run(["systemctl", "disable", "--now", *to_remove], check=False)
 
     log("Removing unit files...")
     for unit_name in to_remove:
         unit_file = unit_dir / unit_name
+
+        if not check_and_prompt_for_modifications(unit_file, unit_name, force=force):
+            err(f"Operation cancelled during processing of {unit_name}.")
+            sys.exit(1)
 
         if unit_file.exists():
             unit_file.unlink()

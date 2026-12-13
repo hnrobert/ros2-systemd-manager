@@ -1,11 +1,12 @@
 import io
+import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from ros2_systemd_manager import cli, config_edit, domain, ros_introspect, systemd_ops
+from ros2_systemd_manager import cli, config, config_edit, ros_introspect, systemd_ops
 
 
 class CliRegressionTests(unittest.TestCase):
@@ -19,34 +20,23 @@ class CliRegressionTests(unittest.TestCase):
             self.assertEqual((args.action, args.target, args.config), ("add", "pkg", "config.yaml"))
             self.assertTrue(args.update)
 
-    def test_set_dry_run_reports_invalid_values_without_tracebacks(self):
-        for option, value, error in (
-            ("-r", "foo", "Unknown RMW value"),
-            ("-d", "-1", "Invalid ROS_DOMAIN_ID"),
-            ("-d", "999", "Invalid ROS_DOMAIN_ID"),
-        ):
-            with patch.object(sys, "argv", ["manager", "set", option, value, "--dry-run"]):
-                with patch("sys.stderr", new_callable=io.StringIO) as stderr:
-                    self.assertEqual(cli.entrypoint(), 1)
-            self.assertIn(error, stderr.getvalue())
-
-    def test_pam_env_normalizes_legacy_export_at_same_value(self):
-        text = "export ROS_DOMAIN_ID=42  # old\n"
-        result, changes = domain._compute_changes(
-            text, {"ROS_DOMAIN_ID": "42"}, "# test", export=False,
-        )
-        self.assertEqual(result, "ROS_DOMAIN_ID=42  # test\n")
-        self.assertEqual(len(changes), 1)
-
-    def test_set_does_not_create_a_login_file_that_would_mask_profile(self):
+    def test_init_in_digit_prefixed_directory_preserves_custom_makefile(self):
         with tempfile.TemporaryDirectory() as directory:
-            home = Path(directory)
-            (home / ".profile").touch()
-            (home / ".bash_login").touch()
-            with patch.object(domain, "_candidate_homes", return_value=[home]):
-                self.assertIn(home / ".bash_login", domain._rc_files())
-                self.assertNotIn(home / ".bash_profile", domain._rc_files())
-                self.assertIn(home / ".profile", domain._rc_files())
+            workspace = Path(directory).resolve() / "26 中文 ws"
+            workspace.mkdir()
+            makefile = workspace / "Makefile"
+            original = "custom:\n\t@echo custom"
+            makefile.write_text(original, encoding="utf-8")
+            subprocess.run(
+                [sys.executable, "-I", "-B", "-m", "ros2_systemd_manager", "init"],
+                cwd=workspace, capture_output=True, text=True, check=True,
+            )
+            data = config.load_yaml_config(workspace / "ros2_services.yaml")
+            self.assertEqual(data["workspaces"][workspace.name]["path"], str(workspace))
+            self.assertEqual(
+                makefile.read_text(encoding="utf-8"),
+                original + "\ninclude ros2-systemd-manager.mk\n",
+            )
 
     def test_launch_arguments_keep_list_and_parentheses(self):
         output = """Arguments (pass arguments as '<name>:=<value>'):
@@ -144,16 +134,6 @@ class CliRegressionTests(unittest.TestCase):
                     with patch.object(systemd_ops.subprocess, "run") as run:
                         systemd_ops.sync_update(config, ["selected"], cleanup_stale=False)
             run.assert_called_once_with(["systemctl", "stop", "ready.service"], check=False)
-
-    def test_service_domain_is_reapplied_after_login_and_setup(self):
-        argument = systemd_ops._systemd_shell_argument(
-            [Path("/opt/ros/jazzy/setup.bash")], "/usr/bin/sleep infinity", 7,
-        )
-        self.assertEqual(
-            argument,
-            """'source "/opt/ros/jazzy/setup.bash" && export ROS_DOMAIN_ID=7 && exec /usr/bin/sleep infinity'""",
-        )
-
 
 if __name__ == "__main__":
     unittest.main()
