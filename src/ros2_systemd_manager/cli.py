@@ -68,6 +68,7 @@ def get_help_text() -> str:
         "  add [target]        Interactively discover ROS 2 packages/launch/executables and add them\n"
         "                      as services. Optional target = path or package.\n"
         "                      -a adds all packages; -u runs update afterwards to apply the config.\n"
+        "  completion bash     Print the Bash tab-completion script\n"
         "  upgrade             Self-upgrade this CLI tool remotely via pip\n"
         "  set [options]       Write ROS DDS env into shell profile/rc files (only keys you pass):\n"
         "                      ROS_DOMAIN_ID / RMW_IMPLEMENTATION / ROS_LOCALHOST_ONLY\n"
@@ -129,7 +130,7 @@ def parse_args() -> argparse.Namespace:
         "target",
         nargs="?",
         default=None,
-        help="For 'add': a package path (relative/absolute) or package name to add.",
+        help="For 'add': a package name or path. For 'completion': the shell name.",
     )
     parser.add_argument(
         "-d", "--domain-id",
@@ -354,6 +355,14 @@ def run() -> None:
 
     if action_arg == "upgrade":
         _upgrade_self()
+        return
+
+    if action_arg == "completion":
+        if args.target != "bash":
+            err("Usage: ros2-systemd-manager completion bash")
+            raise SystemExit(2)
+        from .completion import bash_completion
+        print(bash_completion(), end="")
         return
 
     if action_arg == "set":

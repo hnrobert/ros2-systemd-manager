@@ -35,6 +35,7 @@ If you've ever lost a robot stack to a reboot, juggled a dozen terminal tabs, or
   - [Installation](#installation)
   - [CLI](#cli)
     - [Action reference](#action-reference)
+    - [Bash completion](#bash-completion)
     - [Scoping: current directory vs. `--global`](#scoping-current-directory-vs---global)
   - [Adding services interactively (`add`)](#adding-services-interactively-add)
   - [ROS DDS Environment (`set`)](#ros-dds-environment-set)
@@ -115,7 +116,7 @@ ros2-systemd-manager [-v] [-c CONFIG] [-w WORKSPACE_KEY] [-f] [-a] [-g] [-n] [-d
 
 These three flags are **orthogonal and compose freely**, e.g. `apply -g -a -f` = every config, every service (including explicit ones), no prompts.
 
-**Actions:** `init` · `install` · `apply` · `uninstall` · `update` · `makefile` · `list` · `add` · `set` · `upgrade`
+**Actions:** `init` · `install` · `apply` · `uninstall` · `update` · `makefile` · `list` · `add` · `set` · `upgrade` · `completion bash`
 
 ### Action reference
 
@@ -129,6 +130,16 @@ These three flags are **orthogonal and compose freely**, e.g. `apply -g -a -f` =
 - **`add`** — Interactively discover ROS 2 packages, launch files, executables, arguments, and config files, then write them as services (`ros2_services.yaml`). Optional `target` (path or package name); `-a` adds all packages; `-u` runs `update` afterwards. No root needed unless `-u`. See [Adding services interactively](#adding-services-interactively-add).
 - **`set`** — Write selected ROS DDS env vars into shell rc/profile files (only the keys you pass). See [ROS DDS Environment](#ros-dds-environment-set). **Requires root.**
 - **`upgrade`** — Self-upgrade via `pip install --upgrade` (adds `--user` automatically when not in a venv and not root).
+
+### Bash completion
+
+With Bash 4 or newer, run this once in the current shell or add it to `~/.bashrc` to enable it in new Bash sessions.
+
+```bash
+source <(ros2-systemd-manager completion bash)
+```
+
+Use Tab to complete actions, options, config paths, and package directory paths. Makefile service targets continue to use Make's shell completion.
 
 ### Scoping: current directory vs. `--global`
 
