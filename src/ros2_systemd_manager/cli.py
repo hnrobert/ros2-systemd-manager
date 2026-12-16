@@ -154,7 +154,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "-w", "--workspace-key",
         default=None,
-        help="Workspace key to operate on (default: all workspaces defined)",
+        help="Workspace key to operate on (default: all workspaces defined). "
+             "Units for removed services are cleaned up by a full update without -w.",
     )
     parser.add_argument(
         "-f", "--force",

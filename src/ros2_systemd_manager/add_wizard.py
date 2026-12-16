@@ -109,7 +109,17 @@ def run_add(args, config: Dict[str, Any], config_path) -> None:
     updated = _write_entries(config_path, entries, config_edit, original)
     log(f"Wrote {len(entries)} service entry(ies) to {config_path}.")
 
-    write_makefile(updated, config_path)
+    try:
+        write_makefile(updated, config_path)
+    except OSError as exc:
+        retry = ["ros2-systemd-manager", "makefile", "--config", str(config_path)]
+        if isinstance(exc, PermissionError) and os.geteuid() != 0:
+            retry.insert(0, "sudo")
+        err(f"Configuration saved to {config_path}. Makefile refresh failed: {exc}")
+        err(f"After fixing the error, run `{shlex.join(retry)}` to regenerate the Makefile.")
+        if args.update:
+            err("Service deployment was skipped.")
+        raise SystemExit(1) from exc
     if args.update:
         _run_update_chain(args, config_path, updated, entries)
 
@@ -233,7 +243,7 @@ def _build_launch_command(setup, pkg, basename, ros_introspect, tui) -> Optional
     try:
         args_list = ros_introspect.launch_arguments(setup, pkg, basename)
     except ros_introspect.RosIntrospectError as exc:
-        err(f"Could not read launch arguments for {basename}: {exc}")
+        err(f"Could not read launch arguments for {basename}, skipping {pkg}. {exc}")
         return None
     for a in args_list:
         name = a["name"]

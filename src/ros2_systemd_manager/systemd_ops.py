@@ -528,7 +528,6 @@ def sync_update(
     systemd_cfg = config["systemd"]
     unit_dir = Path(systemd_cfg.get("unit_dir", "/etc/systemd/system"))
 
-    current_units = set(get_workspace_unit_names(config, workspace_keys))
     previous_units = tracked_units_for_config(config_path)
 
     ready = set()
@@ -550,11 +549,15 @@ def sync_update(
         log(f"Stopping previous units before update: {' '.join(stop_previous)}")
         subprocess.run(["systemctl", "stop", *stop_previous], check=False)
 
-    stale_units = sorted(set(previous_units) - current_units) if cleanup_stale else []
-    if stale_units:
-        remove_units(unit_dir, stale_units, force=force)
+    if cleanup_stale:
+        current_units = set(get_workspace_unit_names(config, workspace_keys))
+        stale_units = sorted(set(previous_units) - current_units)
+        if stale_units:
+            remove_units(unit_dir, stale_units, force=force)
+        else:
+            log("No stale units detected for this config.")
     else:
-        log("No stale units detected for this config.")
+        log("Scoped update: stale-unit cleanup is deferred to a full update.")
 
     install_start_enable(
         config, workspace_keys, config_path,

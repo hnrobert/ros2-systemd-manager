@@ -1,12 +1,14 @@
+import errno
 import io
 import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import ExitStack, redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
-from ros2_systemd_manager import cli, config, config_edit, ros_introspect, systemd_ops
+from ros2_systemd_manager import add_wizard, cli, config, config_edit, ros_introspect, systemd_ops, tui
 
 
 class CliRegressionTests(unittest.TestCase):
@@ -59,6 +61,52 @@ class CliRegressionTests(unittest.TestCase):
         self.assertEqual(values["default"], "[1, 2]")
         self.assertEqual(values["description"], "A list")
         self.assertEqual(note["default"], "a(b)")
+
+    def test_failed_launch_arguments_report_the_skipped_package(self):
+        output = io.StringIO()
+        error = ros_introspect.RosIntrospectError("--show-args failed")
+        with patch.object(ros_introspect, "launch_arguments", side_effect=error):
+            with redirect_stderr(output):
+                command = add_wizard._build_launch_command(
+                    [], "demo_pkg", "broken.launch.py", ros_introspect, tui,
+                )
+        self.assertIsNone(command)
+        self.assertIn("skipping demo_pkg", output.getvalue())
+        self.assertIn("--show-args failed", output.getvalue())
+
+    def test_add_reports_saved_config_on_makefile_permission_error(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory).resolve()
+            config_path = workspace / "custom config.yaml"
+            config_path.write_text(
+                f"systemd: {{}}\nruntime: {{}}\nworkspaces:\n  local:\n    path: {workspace}\n",
+                encoding="utf-8",
+            )
+            service = {"unit_name": "demo.service", "launch_command": "/bin/true"}
+            error = PermissionError(errno.EACCES, "Permission denied", workspace / "Makefile")
+            argv = ["ros2-systemd-manager", "add", "-u", "-c", str(config_path), "demo"]
+            with ExitStack() as stack:
+                output = stack.enter_context(redirect_stderr(io.StringIO()))
+                stack.enter_context(redirect_stdout(io.StringIO()))
+                stack.enter_context(patch.object(sys, "argv", argv))
+                stack.enter_context(patch.object(cli, "require_root"))
+                stack.enter_context(patch.object(add_wizard.os, "geteuid", return_value=1000))
+                stack.enter_context(patch.object(add_wizard, "_resolve_targets", return_value=[("demo", "local")]))
+                stack.enter_context(patch.object(add_wizard, "_build_service_for_package", return_value=service))
+                stack.enter_context(patch.object(tui, "confirm", return_value=True))
+                stack.enter_context(patch.object(add_wizard, "write_makefile", side_effect=error))
+                deploy = stack.enter_context(patch.object(add_wizard, "_run_update_chain"))
+                with self.assertRaises(SystemExit) as exit_code:
+                    cli.entrypoint()
+
+            self.assertEqual(exit_code.exception.code, 1)
+            saved = config.load_yaml_config(config_path)
+            self.assertEqual(saved["workspaces"]["local"]["services"], [service])
+            self.assertIn(f"Configuration saved to {config_path}", output.getvalue())
+            self.assertIn("Makefile refresh failed: [Errno 13]", output.getvalue())
+            self.assertIn(f"sudo ros2-systemd-manager makefile --config '{config_path}'", output.getvalue())
+            self.assertIn("Service deployment was skipped.", output.getvalue())
+            deploy.assert_not_called()
 
     def test_package_index_uses_path_boundaries_and_overlay_order(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -129,11 +177,18 @@ class CliRegressionTests(unittest.TestCase):
                 },
             }
             previous = ["ready.service", "unready.service", "other-workspace.service"]
-            with patch.object(systemd_ops, "tracked_units_for_config", return_value=previous):
-                with patch.object(systemd_ops, "install_start_enable"):
-                    with patch.object(systemd_ops.subprocess, "run") as run:
-                        systemd_ops.sync_update(config, ["selected"], cleanup_stale=False)
+            with ExitStack() as stack:
+                output = stack.enter_context(redirect_stdout(io.StringIO()))
+                stack.enter_context(patch.object(systemd_ops, "tracked_units_for_config", return_value=previous))
+                stack.enter_context(patch.object(systemd_ops, "install_start_enable"))
+                remove_units = stack.enter_context(patch.object(systemd_ops, "remove_units"))
+                run = stack.enter_context(patch.object(systemd_ops.subprocess, "run"))
+                systemd_ops.sync_update(config, ["selected"], cleanup_stale=False)
             run.assert_called_once_with(["systemctl", "stop", "ready.service"], check=False)
+            remove_units.assert_not_called()
+            self.assertIn("Scoped update: stale-unit cleanup is deferred to a full update.", output.getvalue())
+            self.assertNotIn("No stale units detected", output.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()
