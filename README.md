@@ -154,19 +154,20 @@ Instead of hand-writing service entries, run the wizard — it introspects your 
 ros2-systemd-manager add            # pick packages interactively
 ros2-systemd-manager add my_pkg     # add one package (path or name)
 ros2-systemd-manager add -a         # add every package in the workspace
-ros2-systemd-manager add -a -u      # ...then run update to deploy them
+ros2-systemd-manager add -a .       # add every package in the current workspace
+sudo ros2-systemd-manager add -u my_pkg  # add one package, then deploy the affected workspace
 ```
 
 The flow:
 
-1. **Choose packages** — with no `target`, multi-select from the workspace-local packages (`ros2 pkg list`, filtered to packages built under the workspace). A `target` (path or package name) adds just that one; `-a` adds all. A path/package that doesn't belong to a configured workspace aborts.
+1. **Choose packages** — with no `target`, type to filter the workspace-local packages and press Space to select them. A package name or path selects one package. Use `-a` to add all packages or `-a .` to limit this to the current workspace.
 2. **Choose how to run each package** — single-select one of its launch files (`share/<pkg>/launch/*`) or `ros2 run` executables (`ros2 pkg executables`).
 3. **Parameters**:
    - **Launch file** — `ros2 launch <pkg> <file> --show-args` is parsed for declared arguments; you're prompted for each (default pre-filled, required enforced) and they become `arg:=value` tokens.
    - **Executable** — enter `key:=value` params manually (ROS 2 doesn't expose exec params statically). If the package ships a `config/` directory, you can pick a file to append as `--params-file`.
 4. **Name & describe** — confirm/edit the generated `unit_name` (`ros2-<pkg>.service` for launch, `ros2-<pkg>-<exec>.service` for executables) and `description`.
 5. **Conflicts** — if a `unit_name` already exists you choose per service: **Overwrite this / Always overwrite / Skip this / Always skip**.
-6. **Preview & write** — confirm, then the entries are appended/replaced in `ros2_services.yaml` (round-trip YAML, comments preserved). With `-u`, `update` runs immediately to deploy (requires root).
+6. **Preview & write** — confirm to save the entries in `ros2_services.yaml` and refresh the Makefile targets. Overwriting preserves other service settings and comments. With `-u`, the affected workspaces are then deployed (requires root).
 
 Example generated entry:
 

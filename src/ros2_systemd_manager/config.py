@@ -103,6 +103,13 @@ def validate_config(config: Dict[str, Any]) -> None:
             err(f"workspace '{workspace_key}' must be a mapping.")
             sys.exit(1)
 
+        setup_script = workspace_cfg.get("setup_script")
+        if setup_script is not None and (
+            not isinstance(setup_script, str) or not setup_script.strip()
+        ):
+            err(f"workspace '{workspace_key}' setup_script must be a non-empty string.")
+            sys.exit(1)
+
         setup_scripts = workspace_cfg.get("setup_scripts")
         if setup_scripts is not None:
             if not isinstance(setup_scripts, list) or not all(

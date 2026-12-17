@@ -154,7 +154,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "-w", "--workspace-key",
         default=None,
-        help="Workspace key to operate on (default: all workspaces defined)",
+        help="Workspace key to operate on (default: all workspaces defined). "
+             "Units for removed services are cleaned up by a full update without -w.",
     )
     parser.add_argument(
         "-f", "--force",
@@ -186,7 +187,7 @@ def parse_args() -> argparse.Namespace:
         help="With 'add': after writing the config, run the 'update' action to apply it "
              "(this step requires root).",
     )
-    return parser.parse_args()
+    return parser.parse_intermixed_args()
 
 
 def _upgrade_self() -> None:
@@ -366,11 +367,24 @@ def run() -> None:
         return
 
     if action_arg == "add":
-        config_path = Path(args.config) if args.config else Path(_default_config_path())
-        config = load_yaml_config(config_path)
-        validate_config(config)
-        from .add_wizard import run_add
-        run_add(args, config, config_path)
+        if args.update:
+            require_root()
+        try:
+            config_path = Path(args.config) if args.config else Path(_default_config_path())
+            config = load_yaml_config(config_path)
+            validate_config(config)
+            from .add_wizard import run_add
+            run_add(args, config, config_path)
+        except (OSError, ValueError) as exc:
+            err(str(exc))
+            raise SystemExit(1) from exc
+        except KeyboardInterrupt:
+            print(file=sys.stderr)
+            err("Cancelled.")
+            raise SystemExit(130)
+        except EOFError:
+            err("Input ended before the action was confirmed.")
+            raise SystemExit(1)
         return
 
     # install / apply / update / uninstall / makefile require a config (unless --global)
@@ -405,7 +419,8 @@ def run() -> None:
                   include_explicit=args.all, force=args.force)
     elif action == "update":
         sync_update(config, workspace_keys, config_id,
-                    include_explicit=args.all, force=args.force)
+                    include_explicit=args.all, force=args.force,
+                    cleanup_stale=not args.workspace_key)
     elif action == "makefile":
         log("Skipping systemd operations; refreshing Makefile only.")
     else:
