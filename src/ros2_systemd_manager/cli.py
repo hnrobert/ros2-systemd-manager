@@ -77,6 +77,8 @@ def get_help_text() -> str:
         "                        -l/--localhost-only [0|1]      (default 1)\n"
         "                      No options, or a bare flag (-d/-r/-l without a value), prompts for\n"
         "                      confirmation before applying the default value(s).\n"
+        "                      Use --completion {on,off} separately to configure\n"
+        "                      Bash completion for your user without sudo.\n"
         "                      Add -n/--dry-run to preview which files would change (no write).\n\n"
         "GLOBAL FLAGS (compose freely, e.g. `apply -g -a -f`):\n"
         "  -g/--global   operate across EVERY tracked config (every dir you have applied)\n"
@@ -148,6 +150,11 @@ def parse_args() -> argparse.Namespace:
         help="ROS_LOCALHOST_ONLY for 'set': 0|1 (default 1). Bare -l applies the default after confirmation.",
     )
     parser.add_argument(
+        "--completion",
+        choices=("on", "off"),
+        help="With 'set': enable or disable Bash completion for your user.",
+    )
+    parser.add_argument(
         "-c", "--config",
         default=None,
         help="Path to YAML config file (default: current dir or pkg default)",
@@ -179,8 +186,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "-n", "--dry-run",
         action="store_true",
-        help="With 'set': list the rc/profile files that would be changed (and the lines "
-             "that would be written) without modifying anything. Does not require root.",
+        help="With 'set': preview changes to ROS DDS settings or Bash completion. Does not require root.",
     )
     parser.add_argument(
         "-u", "--update",
@@ -337,6 +343,19 @@ def _run_global(args: argparse.Namespace) -> None:
 def run() -> None:
     args = parse_args()
     action_arg = args.action
+
+    if args.completion is not None:
+        dds_options = (args.domain_id, args.rmw, args.localhost_only)
+        if action_arg != "set" or any(value is not None for value in dds_options):
+            err("Use 'set --completion {on,off}' separately from the ROS DDS options.")
+            sys.exit(2)
+        from .completion import set_bash_completion
+        try:
+            set_bash_completion(enabled=args.completion == "on", dry_run=args.dry_run)
+        except (OSError, ValueError) as exc:
+            err(f"Could not configure Bash completion: {exc}")
+            sys.exit(1)
+        return
 
     if action_arg is None:
         err("No action specified.")

@@ -128,16 +128,20 @@ These three flags are **orthogonal and compose freely**, e.g. `apply -g -a -f` =
 - **`makefile`** — Regenerate the Makefile helper only; no systemd changes.
 - **`list`** — Print this config's unit names (one per line). `list --global` prints every tracked unit across all configs. Handy on its own and used by the Makefile `-global` targets.
 - **`add`** — Interactively discover ROS 2 packages, launch files, executables, arguments, and config files, then write them as services (`ros2_services.yaml`). Optional `target` (path or package name); `-a` adds all packages; `-u` runs `update` afterwards. No root needed unless `-u`. See [Adding services interactively](#adding-services-interactively-add).
-- **`set`** — Write selected ROS DDS env vars into shell rc/profile files (only the keys you pass). See [ROS DDS Environment](#ros-dds-environment-set). **Requires root.**
+- **`set`** — Write selected ROS DDS env vars into shell rc/profile files as root, or configure [Bash completion](#bash-completion) for your user.
 - **`upgrade`** — Self-upgrade via `pip install --upgrade` (adds `--user` automatically when not in a venv and not root).
 
 ### Bash completion
 
-With Bash 4 or newer, run this once in the current shell or add it to `~/.bashrc` to enable it in new Bash sessions.
+With Bash 4 or newer and the `bash-completion` package enabled, run this once after installing the CLI. Run it as your regular user, separately from the ROS DDS options.
 
 ```bash
-source <(ros2-systemd-manager completion bash)
+ros2-systemd-manager set --completion on
 ```
+
+Press Tab to load the installed rules. Use `ros2-systemd-manager set --completion off` to remove the installed file. Open a new Bash session after turning completion off to clear rules that were already loaded.
+
+For manual setup, `ros2-systemd-manager completion bash` prints the Bash script.
 
 Use Tab to complete actions, options, config paths, and package directory paths. Makefile service targets continue to use Make's shell completion.
 
