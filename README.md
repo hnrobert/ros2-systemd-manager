@@ -143,7 +143,7 @@ Press Tab to load the installed rules. Use `ros2-systemd-manager set --completio
 
 For manual setup, `ros2-systemd-manager completion bash` prints the Bash script.
 
-Use Tab to complete actions, options, config paths, and package directory paths. Makefile service targets continue to use Make's shell completion.
+Use Tab to complete actions, options, YAML config paths, and package directory paths. Workspace keys after `-w` or `--workspace-key` come from `ros2_services.yaml` or the config selected with `-c`. Makefile service targets continue to use Make's shell completion.
 
 ### Scoping: current directory vs. `--global`
 

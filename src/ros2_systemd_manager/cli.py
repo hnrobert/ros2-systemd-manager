@@ -377,6 +377,11 @@ def run() -> None:
         return
 
     if action_arg == "completion":
+        if args.target == "_workspace-keys":
+            from .completion import print_workspace_keys
+            config_path = args.config if args.config is not None else _default_config_path()
+            print_workspace_keys(Path(config_path))
+            return
         if args.target != "bash":
             err("Usage: ros2-systemd-manager completion bash")
             raise SystemExit(2)
