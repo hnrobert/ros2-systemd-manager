@@ -68,6 +68,7 @@ def get_help_text() -> str:
         "  add [target]        Interactively discover ROS 2 packages/launch/executables and add them\n"
         "                      as services. Optional target = path or package.\n"
         "                      -a adds all packages; -u runs update afterwards to apply the config.\n"
+        "  completion bash     Print the Bash tab-completion script\n"
         "  upgrade             Self-upgrade this CLI tool remotely via pip\n"
         "  set [options]       Write ROS DDS env into shell profile/rc files (only keys you pass):\n"
         "                      ROS_DOMAIN_ID / RMW_IMPLEMENTATION / ROS_LOCALHOST_ONLY\n"
@@ -76,6 +77,8 @@ def get_help_text() -> str:
         "                        -l/--localhost-only [0|1]      (default 1)\n"
         "                      No options, or a bare flag (-d/-r/-l without a value), prompts for\n"
         "                      confirmation before applying the default value(s).\n"
+        "                      Use --completion {on,off} separately to configure\n"
+        "                      Bash completion for your user without sudo.\n"
         "                      Add -n/--dry-run to preview which files would change (no write).\n\n"
         "GLOBAL FLAGS (compose freely, e.g. `apply -g -a -f`):\n"
         "  -g/--global   operate across EVERY tracked config (every dir you have applied)\n"
@@ -129,7 +132,7 @@ def parse_args() -> argparse.Namespace:
         "target",
         nargs="?",
         default=None,
-        help="For 'add': a package path (relative/absolute) or package name to add.",
+        help="For 'add': a package name or path. For 'completion': the shell name.",
     )
     parser.add_argument(
         "-d", "--domain-id",
@@ -145,6 +148,11 @@ def parse_args() -> argparse.Namespace:
         "-l", "--localhost-only",
         nargs="?", const=_BARE, type=int, default=None,
         help="ROS_LOCALHOST_ONLY for 'set': 0|1 (default 1). Bare -l applies the default after confirmation.",
+    )
+    parser.add_argument(
+        "--completion",
+        choices=("on", "off"),
+        help="With 'set': enable or disable Bash completion for your user.",
     )
     parser.add_argument(
         "-c", "--config",
@@ -178,8 +186,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "-n", "--dry-run",
         action="store_true",
-        help="With 'set': list the rc/profile files that would be changed (and the lines "
-             "that would be written) without modifying anything. Does not require root.",
+        help="With 'set': preview changes to ROS DDS settings or Bash completion. Does not require root.",
     )
     parser.add_argument(
         "-u", "--update",
@@ -337,6 +344,19 @@ def run() -> None:
     args = parse_args()
     action_arg = args.action
 
+    if args.completion is not None:
+        dds_options = (args.domain_id, args.rmw, args.localhost_only)
+        if action_arg != "set" or any(value is not None for value in dds_options):
+            err("Use 'set --completion {on,off}' separately from the ROS DDS options.")
+            sys.exit(2)
+        from .completion import set_bash_completion
+        try:
+            set_bash_completion(enabled=args.completion == "on", dry_run=args.dry_run)
+        except (OSError, ValueError) as exc:
+            err(f"Could not configure Bash completion: {exc}")
+            sys.exit(1)
+        return
+
     if action_arg is None:
         err("No action specified.")
         print("")
@@ -354,6 +374,19 @@ def run() -> None:
 
     if action_arg == "upgrade":
         _upgrade_self()
+        return
+
+    if action_arg == "completion":
+        if args.target == "_workspace-keys":
+            from .completion import print_workspace_keys
+            config_path = args.config if args.config is not None else _default_config_path()
+            print_workspace_keys(Path(config_path))
+            return
+        if args.target != "bash":
+            err("Usage: ros2-systemd-manager completion bash")
+            raise SystemExit(2)
+        from .completion import bash_completion
+        print(bash_completion(), end="")
         return
 
     if action_arg == "set":
