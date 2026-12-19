@@ -1,6 +1,9 @@
 from __future__ import annotations
 
-import getpass
+import grp
+import json
+import os
+import pwd
 import re
 from importlib import resources
 from pathlib import Path
@@ -33,8 +36,11 @@ def _load_example_template_text() -> str:
 
 
 def _replace_first_yaml_line_value(template_text: str, key: str, value: str) -> str:
-    pattern = rf"^(\s*{re.escape(key)}:\s*).*$"
-    return re.sub(pattern, rf"\1{value}", template_text, count=1, flags=re.MULTILINE)
+    pattern = rf"^([ \t]*{re.escape(key)}:[ \t]*).*$"
+    return re.sub(
+        pattern, lambda match: match[1] + json.dumps(value, ensure_ascii=False),
+        template_text, count=1, flags=re.MULTILINE,
+    )
 
 
 def init_defaults(config_path: Path, force: bool = False) -> None:
@@ -42,69 +48,38 @@ def init_defaults(config_path: Path, force: bool = False) -> None:
     config_path = config_path.resolve()
     config_path.parent.mkdir(parents=True, exist_ok=True)
 
-    if config_path.exists() and not force:
+    new_config = not config_path.exists()
+    if not new_config and not force:
         err(f"Config already exists: {config_path}. Use --force to overwrite.")
         raise SystemExit(1)
 
     yaml_text = _load_example_template_text()
-    current_user = getpass.getuser()
-    current_home = str(Path.home())
+    account = pwd.getpwuid(os.getuid())
+    if os.geteuid() == 0 and os.environ.get("SUDO_USER"):
+        account = pwd.getpwnam(os.environ["SUDO_USER"])
+    yaml_text = _replace_first_yaml_line_value(yaml_text, "user", account.pw_name)
+    yaml_text = _replace_first_yaml_line_value(yaml_text, "group", grp.getgrgid(account.pw_gid).gr_name)
+    yaml_text = _replace_first_yaml_line_value(yaml_text, "home", account.pw_dir)
 
-    yaml_text = _replace_first_yaml_line_value(yaml_text, "user", current_user)
-    yaml_text = _replace_first_yaml_line_value(
-        yaml_text, "group", current_user)
-    yaml_text = _replace_first_yaml_line_value(yaml_text, "home", current_home)
-
-    # Dynamically set workspace key to current directory name and path to current path.
-    template_cfg = yaml.safe_load(yaml_text)
-    if isinstance(template_cfg, dict):
-        template_workspaces = template_cfg.get("workspaces", {})
-        if isinstance(template_workspaces, dict) and template_workspaces:
-            template_workspace_key = next(iter(template_workspaces.keys()))
-            
-            current_dir = Path.cwd()
-            ws_name = current_dir.name
-            ws_path = str(current_dir)
-            
-            yaml_text = re.sub(
-                rf"^(\s*){re.escape(template_workspace_key)}:", 
-                rf"\1{ws_name}:", 
-                yaml_text, 
-                count=1, 
-                flags=re.MULTILINE
-            )
-            yaml_text = _replace_first_yaml_line_value(
-                yaml_text, "path", ws_path)
-
-    config = yaml.safe_load(yaml_text)
-    if not isinstance(config, dict):
-        err("Invalid internal template: expected top-level mapping.")
-        raise SystemExit(1)
-
-    workspaces = config.get("workspaces", {})
-    if not isinstance(workspaces, dict) or not workspaces:
-        err("Invalid internal template: workspaces must be a non-empty mapping.")
-        raise SystemExit(1)
-
-    existing_workspace_key = next(iter(workspaces.keys()))
+    current_dir = Path.cwd()
+    workspace_key = json.dumps(current_dir.name or "root", ensure_ascii=False)
+    yaml_text = yaml_text.replace("  default_ws:", f"  {workspace_key}:", 1)
+    yaml_text = _replace_first_yaml_line_value(yaml_text, "path", str(current_dir))
 
     # Auto-detect ROS_DOMAIN_ID from shell rc/profile files
     detected_domain = detect_domain_id()
     if detected_domain is not None:
-        ws_block_match = re.search(
-            rf"(^(\s+){re.escape(existing_workspace_key)}:\s*\n(?:(?:\2\s+).*\n)*)",
-            yaml_text,
-            re.MULTILINE,
+        yaml_text = yaml_text.replace(
+            "    # ros_domain_id: 0 # Optional:",
+            f"    ros_domain_id: {detected_domain} #",
+            1,
         )
-        if ws_block_match:
-            indent = ws_block_match.group(2) + "  "
-            insert_pos = ws_block_match.end()
-            domain_line = f"{indent}ros_domain_id: {detected_domain}\n"
-            yaml_text = yaml_text[:insert_pos] + domain_line + yaml_text[insert_pos:]
-            log(f"Auto-detected ROS_DOMAIN_ID={detected_domain} from shell config.")
-        config = yaml.safe_load(yaml_text)
+        log(f"Auto-detected ROS_DOMAIN_ID={detected_domain} from shell config.")
 
+    config = yaml.safe_load(yaml_text)
     config_path.write_text(yaml_text, encoding="utf-8")
+    if new_config and os.geteuid() == 0:
+        os.chown(config_path, account.pw_uid, account.pw_gid)
     log(f"Default config generated: {config_path}")
 
     write_makefile(config, config_path)

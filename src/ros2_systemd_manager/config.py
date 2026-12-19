@@ -18,6 +18,9 @@ def get_help_text() -> str:
         "  uninstall           Stop, disable, and securely remove unit files\n"
         "  makefile            Regenerate the local Makefile helper only\n"
         "  list                Print this config's unit names (add --global for every tracked config)\n"
+        "  add [target]        Interactively discover ROS 2 packages/launch/executables and add them\n"
+        "                      as services. Optional target = path or package.\n"
+        "                      -a adds all packages; -u runs update afterwards to apply the config.\n"
         "  upgrade             Self-upgrade this CLI tool remotely via pip\n"
         "  set [options]       Write ROS DDS env into shell profile/rc files (only keys you pass):\n"
         "                      ROS_DOMAIN_ID / RMW_IMPLEMENTATION / ROS_LOCALHOST_ONLY\n"
@@ -100,6 +103,13 @@ def validate_config(config: Dict[str, Any]) -> None:
             err(f"workspace '{workspace_key}' must be a mapping.")
             sys.exit(1)
 
+        setup_script = workspace_cfg.get("setup_script")
+        if setup_script is not None and (
+            not isinstance(setup_script, str) or not setup_script.strip()
+        ):
+            err(f"workspace '{workspace_key}' setup_script must be a non-empty string.")
+            sys.exit(1)
+
         setup_scripts = workspace_cfg.get("setup_scripts")
         if setup_scripts is not None:
             if not isinstance(setup_scripts, list) or not all(
@@ -139,6 +149,26 @@ def validate_config(config: Dict[str, Any]) -> None:
                     unit_name = svc.get("unit_name", "<unknown>")
                     err(f"Service {unit_name} has invalid {flag}: expected true/false.")
                     sys.exit(1)
+
+            # Service-level setup script(s) override the workspace-level ones.
+            svc_setup_script = svc.get("setup_script")
+            if svc_setup_script is not None and (
+                not isinstance(svc_setup_script, str) or not svc_setup_script.strip()
+            ):
+                unit_name = svc.get("unit_name", "<unknown>")
+                err(f"Service {unit_name} has invalid setup_script: expected a non-empty string.")
+                sys.exit(1)
+
+            svc_setup_scripts = svc.get("setup_scripts")
+            if svc_setup_scripts is not None and (
+                not isinstance(svc_setup_scripts, list)
+                or not all(
+                    isinstance(s, str) and s.strip() for s in svc_setup_scripts
+                )
+            ):
+                unit_name = svc.get("unit_name", "<unknown>")
+                err(f"Service {unit_name} has invalid setup_scripts: expected a list of non-empty strings.")
+                sys.exit(1)
 
             service_options = svc.get("service_options")
             if service_options is not None:

@@ -1,3 +1,4 @@
+import os
 import re
 import sys
 from pathlib import Path
@@ -57,9 +58,9 @@ def _ensure_main_makefile_includes_fragment(base_dir: Path, fragment_name: str) 
                 f"Cleaned legacy generated body from main Makefile: {main_makefile}")
         return
 
-    header_lines = [include_line,
-                    f"{AUTO_INCLUDE_COMMENT}: include generated targets", ""]
-    new_text = "\n".join(header_lines) + cleaned_text
+    if cleaned_text and not cleaned_text.endswith("\n"):
+        cleaned_text += "\n"
+    new_text = cleaned_text + include_line + "\n"
     main_makefile.write_text(new_text, encoding="utf-8")
     log(f"Updated main Makefile include: {main_makefile}")
 
@@ -389,9 +390,10 @@ def write_makefile(config: Dict[str, Any], config_path: Path) -> Path:
         sys.exit(1)
 
     output_path = resolve_makefile_path(config, config_path)
+    main_makefile = _pick_main_makefile_path(config_path.parent)
+    new_main_makefile = not main_makefile.exists()
+    new_fragment = not output_path.exists()
     _migrate_legacy_auto_generated_makefile(config_path.parent, output_path)
-    _ensure_main_makefile_includes_fragment(
-        config_path.parent, output_path.name)
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
     makefile_cfg = config.get("makefile", {})
@@ -407,5 +409,13 @@ def write_makefile(config: Dict[str, Any], config_path: Path) -> Path:
     )
 
     output_path.write_text(content, encoding="utf-8")
+    fragment_name = os.path.relpath(output_path, config_path.parent).replace(" ", r"\ ")
+    _ensure_main_makefile_includes_fragment(config_path.parent, fragment_name)
+    if os.geteuid() == 0 and (new_fragment or new_main_makefile):
+        owner = config_path.stat()
+        if new_fragment:
+            os.chown(output_path, owner.st_uid, owner.st_gid)
+        if new_main_makefile:
+            os.chown(main_makefile, owner.st_uid, owner.st_gid, follow_symlinks=False)
     log(f"Generated Makefile fragment: {output_path}")
     return output_path

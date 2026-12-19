@@ -35,7 +35,9 @@ If you've ever lost a robot stack to a reboot, juggled a dozen terminal tabs, or
   - [Installation](#installation)
   - [CLI](#cli)
     - [Action reference](#action-reference)
+    - [Bash completion](#bash-completion)
     - [Scoping: current directory vs. `--global`](#scoping-current-directory-vs---global)
+  - [Adding services interactively (`add`)](#adding-services-interactively-add)
   - [ROS DDS Environment (`set`)](#ros-dds-environment-set)
     - [When to use it](#when-to-use-it)
     - [What gets written](#what-gets-written)
@@ -103,28 +105,45 @@ ros2-systemd-manager [-v] [-c CONFIG] [-w WORKSPACE_KEY] [-f] [-a] [-g] [-n] [-d
 | `-c`, `--config PATH` | Path to the YAML config (default: `./ros2_services.yaml`, then the packaged default). |
 | `-w`, `--workspace-key KEY` | Operate on a single workspace key (default: all workspaces in the config). |
 | `-f`, `--force` | **Skip all confirmation prompts** (assume yes): the manual-modification archive prompt, the `set` defaults-confirmation, and `init` overwrite. |
-| `-a`, `--all` | Include services marked `explicit_start`/`explicit_stop` in the operation (override the per-service guards). Applies to `install`/`apply`/`update`/`uninstall`. |
+| `-a`, `--all` | Include services marked `explicit_start`/`explicit_stop` in the operation (override the per-service guards). Applies to `install`/`apply`/`update`/`uninstall`. **For `add`: add every package in the workspace** (skip the package picker). |
 | `-g`, `--global` | Operate across **all** tracked configs (every directory ever installed), not just the current one. Applies to `install`/`apply`/`update`/`uninstall`/`list`. |
 | `-n`, `--dry-run` | With `set`: list the rc/profile files that would change (and the exact lines that would be written) **without modifying anything**. Does not require root. |
+| `-u`, `--update` | With `add`: after writing the config, run `update` to apply it (that step requires root). |
+| `target` (positional) | With `add`: a package path (relative/absolute) or package name to add; omitted → interactive discovery. |
 | `-d`, `--domain-id [N]` | `ROS_DOMAIN_ID` for `set` (default `0`). Bare `-d` applies the default after confirmation. |
 | `-r`, `--rmw [NAME]` | RMW for `set`: `cyclonedds` \| `fastrtps` (default `cyclonedds`). Bare `-r` applies the default after confirmation. |
 | `-l`, `--localhost-only [0\|1]` | `ROS_LOCALHOST_ONLY` for `set` (default `1`). Bare `-l` applies the default after confirmation. |
 
 These three flags are **orthogonal and compose freely**, e.g. `apply -g -a -f` = every config, every service (including explicit ones), no prompts.
 
-**Actions:** `init` · `install` · `apply` · `uninstall` · `update` · `makefile` · `list` · `set` · `upgrade`
+**Actions:** `init` · `install` · `apply` · `uninstall` · `update` · `makefile` · `list` · `add` · `set` · `upgrade` · `completion bash`
 
 ### Action reference
 
 - **`init`** — Scaffold a default `ros2_services.yaml` and Makefile in the current directory. Auto-fills `user`/`group`/`home`, sets the workspace key/path to the current directory, and even auto-detects an existing `ROS_DOMAIN_ID` from your shell profiles. Use `--force` to overwrite, or `--config PATH` to write elsewhere.
-- **`install`** — Write unit files + `daemon-reload`, **without** starting or enabling. **Requires root.** Current config only (`-g` = every tracked config).
-- **`apply`** — Install, then start and enable on boot (`enable: false` services start but won't auto-start; `explicit_start` services aren't started unless `-a`). **Requires root.** Current config only (`-g` = every tracked config).
+- **`install`** — Write unit files + `daemon-reload`, **without** starting or enabling (deliberate: stage the files, inspect with `systemctl cat`, then bring them up with `apply`/`update`). A service whose effective setup scripts are missing is **skipped with a warning**, not an error — other services still install. Typical fixes: the service runs a globally installed package → give it its own `setup_script: /opt/ros/<distro>/setup.bash` (or `setup_scripts: []` to source nothing); the workspace just isn't built yet → `colcon build` and re-run. **Requires root.** Current config only (`-g` = every tracked config).
+- **`apply`** — Install, then start and enable on boot (`enable: false` services start but won't auto-start; `explicit_start` services aren't started unless `-a`; unchanged `explicit_stop` services are left as-is but still **enabled for boot** when `enable: true` — symlink only, the running process is never touched). **Requires root.** Current config only (`-g` = every tracked config).
 - **`update`** — Reconcile systemd with your YAML: stop this config's previously tracked units (skipping `explicit_stop` ones unless `-a`), remove stale ones (tracked for **this** config but no longer defined in it), then bring the current set online and refresh the Makefile. Stale cleanup is **scoped per directory** — updating one project never touches another's units. **Requires root.** `-g` updates every tracked config.
 - **`uninstall`** — Stop, disable, remove unit files, `daemon-reload`, `reset-failed`. `explicit_stop` services are left running unless `-a`. **Requires root.** Current config only; `-g` repeats across every tracked config.
 - **`makefile`** — Regenerate the Makefile helper only; no systemd changes.
 - **`list`** — Print this config's unit names (one per line). `list --global` prints every tracked unit across all configs. Handy on its own and used by the Makefile `-global` targets.
-- **`set`** — Write selected ROS DDS env vars into shell rc/profile files (only the keys you pass). See [ROS DDS Environment](#ros-dds-environment-set). **Requires root.**
+- **`add`** — Interactively discover ROS 2 packages, launch files, executables, arguments, and config files, then write them as services (`ros2_services.yaml`). Optional `target` (path or package name); `-a` adds all packages; `-u` runs `update` afterwards. No root needed unless `-u`. See [Adding services interactively](#adding-services-interactively-add).
+- **`set`** — Write selected ROS DDS env vars into shell rc/profile files as root, or configure [Bash completion](#bash-completion) for your user.
 - **`upgrade`** — Self-upgrade via `pip install --upgrade` (adds `--user` automatically when not in a venv and not root).
+
+### Bash completion
+
+With Bash 4 or newer and the `bash-completion` package enabled, run this once after installing the CLI. Run it as your regular user, separately from the ROS DDS options.
+
+```bash
+ros2-systemd-manager set --completion on
+```
+
+Press Tab to load the installed rules. Use `ros2-systemd-manager set --completion off` to remove the installed file. Open a new Bash session after turning completion off to clear rules that were already loaded.
+
+For manual setup, `ros2-systemd-manager completion bash` prints the Bash script.
+
+Use Tab to complete actions, options, YAML config paths, and package directory paths. Workspace keys after `-w` or `--workspace-key` come from `ros2_services.yaml` or the config selected with `-c`. Makefile service targets continue to use Make's shell completion.
 
 ### Scoping: current directory vs. `--global`
 
@@ -141,6 +160,39 @@ ros2-systemd-manager list --global         # see everything the tool manages
 ```
 
 > **Migration:** units tracked before this feature have no recorded origin. They're left untouched by default `update`/`uninstall` (safe) and still swept by `--global`. Origins attach the next time you `apply`/`update` each config.
+
+## Adding services interactively (`add`)
+
+Instead of hand-writing service entries, run the wizard — it introspects your built ROS 2 workspace via `ros2` and writes the entries for you (comments preserved):
+
+```bash
+ros2-systemd-manager add            # pick packages interactively
+ros2-systemd-manager add my_pkg     # add one package (path or name)
+ros2-systemd-manager add -a         # add every package in the workspace
+ros2-systemd-manager add -a .       # add every package in the current workspace
+sudo ros2-systemd-manager add -u my_pkg  # add one package, then deploy the affected workspace
+```
+
+The flow:
+
+1. **Choose packages** — with no `target`, type to filter the workspace-local packages and press Space to select them. A package name or path selects one package. Use `-a` to add all packages or `-a .` to limit this to the current workspace.
+2. **Choose how to run each package** — single-select one of its launch files (`share/<pkg>/launch/*`) or `ros2 run` executables (`ros2 pkg executables`).
+3. **Parameters**:
+   - **Launch file** — `ros2 launch <pkg> <file> --show-args` is parsed for declared arguments; you're prompted for each (default pre-filled, required enforced) and they become `arg:=value` tokens.
+   - **Executable** — enter `key:=value` params manually (ROS 2 doesn't expose exec params statically). If the package ships a `config/` directory, you can pick a file to append as `--params-file`.
+4. **Name & describe** — confirm/edit the generated `unit_name` (`ros2-<pkg>.service` for launch, `ros2-<pkg>-<exec>.service` for executables) and `description`.
+5. **Conflicts** — if a `unit_name` already exists you choose per service: **Overwrite this / Always overwrite / Skip this / Always skip**.
+6. **Preview & write** — confirm to save the entries in `ros2_services.yaml` and refresh the Makefile targets. Overwriting preserves other service settings and comments. With `-u`, the affected workspaces are then deployed (requires root).
+
+Example generated entry:
+
+```yaml
+- unit_name: ros2-foxglove-bridge.service
+  description: foxglove_bridge
+  launch_command: ros2 launch foxglove_bridge foxglove_bridge_launch.xml port:=8765
+```
+
+> **Note:** ROS introspection shells out to `ros2` after sourcing the workspace's `setup_script`, so the workspace must be built (`colcon build`) first. The wizard's TUI (`questionary`) and comment-preserving YAML edits (`ruamel.yaml`) ship as regular dependencies.
 
 ## ROS DDS Environment (`set`)
 
@@ -244,7 +296,7 @@ Generates:
 | Key | Required | Description |
 | --- | --- | --- |
 | `path` | yes | Absolute path to the ROS 2 workspace (used as `WorkingDirectory`). |
-| `setup_script` | no | Relative/absolute script sourced before launch (e.g. `install/setup.bash`). |
+| `setup_script` | no | Relative/absolute script sourced before launch (e.g. `install/setup.bash`). Applies to every service in the workspace unless the service overrides it. |
 | `setup_scripts` | no | List of scripts sourced in order (alternative to `setup_script` for multi-source). |
 | `ros_domain_id` | no | Integer injected as `Environment=ROS_DOMAIN_ID=` for this workspace's services. |
 | `services` | no | List of service entries (see below). |
@@ -259,16 +311,18 @@ Generates:
 | `depends_on` | no | `[]` | Unit names; emits `Requires=` + `After=`. Must exist in the same workspace. |
 | `service_options` | no | `[]` | Raw `[Service]` lines (e.g. `CapabilityBoundingSet=`, `CPUAffinity=`). |
 | `use_root` | no | `false` | When `true`, force this service to run as `root` with `HOME=/root`. |
+| `setup_script` | no | workspace's | Service-level override of the workspace's setup script (relative to the workspace path, or absolute). Point it at `/opt/ros/<distro>/setup.bash` for a **globally installed package** (e.g. apt-installed `foxglove_bridge`) so the service doesn't depend on the workspace being built. |
+| `setup_scripts` | no | workspace's | List variant of `setup_script`, sourced in order. An explicit empty list (`setup_scripts: []`) sources nothing. |
 | `enable` | no | `true` | When `false`, the service starts but isn't enabled on boot. |
 | `explicit_start` | no | `false` | When `true`, the service is **installed** but **not** auto-started/enabled by `apply`, `make start`/`enable`/`restart`. Start it on demand (`make start-<svc>`) or include it with `-a`/`--all`. |
-| `explicit_stop` | no | `false` | Guards a long-running service: excluded from `make stop`/`disable`, `uninstall`, and `update`'s stop-previous, and during `apply`/`update` left running **unless its config changed** — then you're prompted to reinstall/restart it (default yes). `-f` skips the prompt; `-a` forces inclusion. |
+| `explicit_stop` | no | `false` | Guards a long-running service: excluded from `make stop`/`disable`, `uninstall`, and `update`'s stop-previous, and during `apply`/`update` left running **unless its config changed** — then you're prompted to reinstall/restart it (default yes). With `enable: true` it's still enabled for boot (symlink only; the process is never touched). `-f` skips the prompt; `-a` forces inclusion. |
 
 #### On-demand & keep-running services
 
 Two independent guards let a service opt out of the default group lifecycle:
 
 - **`explicit_start: true`** — "start this on demand." The unit is still installed (so `make start-<svc>` / `systemctl start` work), but `apply` and `make start`/`enable`/`restart` skip it. Bring it up with `make start-ros2-foxglove-bridge`, or include it via `-a`/`--all`.
-- **`explicit_stop: true`** — "keep this running." `make stop`/`disable`, `uninstall`, and `update`'s stop-previous skip it. During `apply`/`update`, it's left running **unless its config changed** — in which case you're asked to confirm the reinstall/restart (default yes; `-f` skips the prompt; `-a` forces it).
+- **`explicit_stop: true`** — "keep this running." `make stop`/`disable`, `uninstall`, and `update`'s stop-previous skip it. During `apply`/`update`, it's left running **unless its config changed** — in which case you're asked to confirm the reinstall/restart (default yes; `-f` skips the prompt; `-a` forces it). With `enable: true`, `apply`/`update` still **enable it for boot** (a symlink-only `systemctl enable` that can't disturb the running process — same set `make enable` already acts on); it just never gets started or restarted by the group commands.
 
 Both are overridden by `-a`/`--all`, and they compose with `enable` and `-g`/`--global` (e.g. `apply -g -a` starts on-demand services across every project).
 

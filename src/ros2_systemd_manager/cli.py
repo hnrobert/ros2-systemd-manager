@@ -65,6 +65,10 @@ def get_help_text() -> str:
         "  uninstall           Stop, disable, and securely remove unit files\n"
         "  makefile            Regenerate the local Makefile helper only\n"
         "  list                Print this config's unit names (add --global for every tracked config)\n"
+        "  add [target]        Interactively discover ROS 2 packages/launch/executables and add them\n"
+        "                      as services. Optional target = path or package.\n"
+        "                      -a adds all packages; -u runs update afterwards to apply the config.\n"
+        "  completion bash     Print the Bash tab-completion script\n"
         "  upgrade             Self-upgrade this CLI tool remotely via pip\n"
         "  set [options]       Write ROS DDS env into shell profile/rc files (only keys you pass):\n"
         "                      ROS_DOMAIN_ID / RMW_IMPLEMENTATION / ROS_LOCALHOST_ONLY\n"
@@ -73,6 +77,8 @@ def get_help_text() -> str:
         "                        -l/--localhost-only [0|1]      (default 1)\n"
         "                      No options, or a bare flag (-d/-r/-l without a value), prompts for\n"
         "                      confirmation before applying the default value(s).\n"
+        "                      Use --completion {on,off} separately to configure\n"
+        "                      Bash completion for your user without sudo.\n"
         "                      Add -n/--dry-run to preview which files would change (no write).\n\n"
         "GLOBAL FLAGS (compose freely, e.g. `apply -g -a -f`):\n"
         "  -g/--global   operate across EVERY tracked config (every dir you have applied)\n"
@@ -123,6 +129,12 @@ def parse_args() -> argparse.Namespace:
         help="Action to perform (default: actions.default_action in YAML)",
     )
     parser.add_argument(
+        "target",
+        nargs="?",
+        default=None,
+        help="For 'add': a package name or path. For 'completion': the shell name.",
+    )
+    parser.add_argument(
         "-d", "--domain-id",
         nargs="?", const=_BARE, type=int, default=None,
         help="ROS_DOMAIN_ID for 'set' (default 0). Bare -d applies the default after confirmation.",
@@ -138,6 +150,11 @@ def parse_args() -> argparse.Namespace:
         help="ROS_LOCALHOST_ONLY for 'set': 0|1 (default 1). Bare -l applies the default after confirmation.",
     )
     parser.add_argument(
+        "--completion",
+        choices=("on", "off"),
+        help="With 'set': enable or disable Bash completion for your user.",
+    )
+    parser.add_argument(
         "-c", "--config",
         default=None,
         help="Path to YAML config file (default: current dir or pkg default)",
@@ -145,7 +162,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "-w", "--workspace-key",
         default=None,
-        help="Workspace key to operate on (default: all workspaces defined)",
+        help="Workspace key to operate on (default: all workspaces defined). "
+             "Units for removed services are cleaned up by a full update without -w.",
     )
     parser.add_argument(
         "-f", "--force",
@@ -168,10 +186,15 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "-n", "--dry-run",
         action="store_true",
-        help="With 'set': list the rc/profile files that would be changed (and the lines "
-             "that would be written) without modifying anything. Does not require root.",
+        help="With 'set': preview changes to ROS DDS settings or Bash completion. Does not require root.",
     )
-    return parser.parse_args()
+    parser.add_argument(
+        "-u", "--update",
+        action="store_true",
+        help="With 'add': after writing the config, run the 'update' action to apply it "
+             "(this step requires root).",
+    )
+    return parser.parse_intermixed_args()
 
 
 def _upgrade_self() -> None:
@@ -321,6 +344,19 @@ def run() -> None:
     args = parse_args()
     action_arg = args.action
 
+    if args.completion is not None:
+        dds_options = (args.domain_id, args.rmw, args.localhost_only)
+        if action_arg != "set" or any(value is not None for value in dds_options):
+            err("Use 'set --completion {on,off}' separately from the ROS DDS options.")
+            sys.exit(2)
+        from .completion import set_bash_completion
+        try:
+            set_bash_completion(enabled=args.completion == "on", dry_run=args.dry_run)
+        except (OSError, ValueError) as exc:
+            err(f"Could not configure Bash completion: {exc}")
+            sys.exit(1)
+        return
+
     if action_arg is None:
         err("No action specified.")
         print("")
@@ -340,6 +376,19 @@ def run() -> None:
         _upgrade_self()
         return
 
+    if action_arg == "completion":
+        if args.target == "_workspace-keys":
+            from .completion import print_workspace_keys
+            config_path = args.config if args.config is not None else _default_config_path()
+            print_workspace_keys(Path(config_path))
+            return
+        if args.target != "bash":
+            err("Usage: ros2-systemd-manager completion bash")
+            raise SystemExit(2)
+        from .completion import bash_completion
+        print(bash_completion(), end="")
+        return
+
     if action_arg == "set":
         if not args.dry_run:
             require_root()
@@ -348,6 +397,27 @@ def run() -> None:
 
     if action_arg == "list":
         _run_list(args)
+        return
+
+    if action_arg == "add":
+        if args.update:
+            require_root()
+        try:
+            config_path = Path(args.config) if args.config else Path(_default_config_path())
+            config = load_yaml_config(config_path)
+            validate_config(config)
+            from .add_wizard import run_add
+            run_add(args, config, config_path)
+        except (OSError, ValueError) as exc:
+            err(str(exc))
+            raise SystemExit(1) from exc
+        except KeyboardInterrupt:
+            print(file=sys.stderr)
+            err("Cancelled.")
+            raise SystemExit(130)
+        except EOFError:
+            err("Input ended before the action was confirmed.")
+            raise SystemExit(1)
         return
 
     # install / apply / update / uninstall / makefile require a config (unless --global)
@@ -382,7 +452,8 @@ def run() -> None:
                   include_explicit=args.all, force=args.force)
     elif action == "update":
         sync_update(config, workspace_keys, config_id,
-                    include_explicit=args.all, force=args.force)
+                    include_explicit=args.all, force=args.force,
+                    cleanup_stale=not args.workspace_key)
     elif action == "makefile":
         log("Skipping systemd operations; refreshing Makefile only.")
     else:
